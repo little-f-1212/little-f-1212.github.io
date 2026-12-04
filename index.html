@@ -152,6 +152,55 @@
   .pacts button.liked { color: var(--danger); }
   .none { color: var(--muted); text-align: center; font-size: 14px; padding: 24px; }
 
+  /* 日志（主页点大头像） */
+  #profile .ava.big { cursor: pointer; }
+  #log {
+    position: absolute; inset: 0; background: var(--bg); display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform .25s ease; z-index: 6;
+  }
+  #log.open { transform: none; }
+  #log header .ttl { flex: 1; text-align: center; font-weight: 600; margin-right: 52px; }
+  .ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; }
+  .ov > div { background: var(--it); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; min-width: 0; }
+  .ov .k, .ov .s { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov .v { font-size: 17px; font-weight: 600; white-space: nowrap; }
+  .tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: 24px; padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .tabs button { border: none; background: none; padding: 9px 0 7px; color: var(--muted); font-size: 15px; border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--text); border-color: var(--accent); }
+  .wk { background: var(--it); border: 1px solid var(--line); border-radius: 16px; margin: 8px 12px; overflow: hidden; }
+  .wh { display: block; width: 100%; border: none; background: none; text-align: left; padding: 10px 14px; }
+  .wh .l1 { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .wh .l1 b { font-size: 15px; white-space: nowrap; }
+  .wh .l1 span { color: var(--muted); font-size: 12px; text-align: right; }
+  .wh .gist { font-size: 14px; margin-top: 2px; }
+  .wh .cnt { display: flex; gap: 12px; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .wh .cnt .tog { margin-left: auto; color: var(--accent); }
+  .wb { border-top: 1px solid var(--line); padding: 10px 14px 12px; }
+  .imp { background: var(--tag); border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; font-size: 14px; white-space: pre-wrap; }
+  .imp .k { color: var(--muted); font-size: 12px; margin-bottom: 2px; white-space: normal; }
+  .st { display: grid; grid-template-columns: 56px 22px minmax(0, 1fr); padding: 4px 0; font-size: 14px; align-items: start; }
+  .st .t { color: var(--muted); font-size: 11px; padding-top: 3px; font-variant-numeric: tabular-nums; }
+  .st .c { min-width: 0; overflow-wrap: anywhere; }
+  .st .dim { color: var(--muted); }
+  .st .say { white-space: pre-wrap; }
+  .st code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  .st a, .lk { color: var(--accent); }
+  .lk { border: none; background: none; padding: 0; font-size: inherit; }
+  .out pre { white-space: pre-wrap; word-break: break-all; background: rgba(127,127,127,.13); border-radius: 8px; padding: 6px 8px; font-size: 12px; margin: 4px 0 0; max-height: 60vh; overflow: auto; }
+  .out pre .a { color: #2f9a52; }
+  .out pre .d { color: var(--danger); }
+  .hev { display: flex; gap: 6px; justify-content: center; color: var(--muted); font-size: 12px; padding: 4px 16px; }
+  .hev.bad { color: var(--danger); }
+  .mem { border-bottom: 1px solid var(--line); padding: 10px 16px; }
+  .mem .mh { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .mem .mh b { font-size: 14px; }
+  .tg { font-size: 11px; padding: 1px 7px; border-radius: 8px; background: var(--tag); color: var(--muted); }
+  .mem .mh .n { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .mem .mt { font-size: 14px; margin-top: 4px; white-space: pre-wrap; }
+  .mem .mk { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .mem .his { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 12px; color: var(--muted); }
+  .wk.hit, .mem.hit { animation: hit 2s ease-out; }
+
   .login { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 12px; }
   .login p { color: var(--muted); font-size: 14px; margin: 0; }
   .login input { border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; background: var(--field); color: var(--text); }
@@ -224,7 +273,7 @@ async function gh(path, opts = {}) {
   });
   if (r.status === 401) { localStorage.removeItem('token'); token = ''; showLogin('令牌失效了，重新粘贴一次'); throw new Error('401'); }
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-  return r.status === 204 ? null : r.json();
+  return r.status === 204 ? null : opts.text ? r.text() : r.json();
 }
 const gql = (query, variables) => gh('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) })
   .then((d) => { if (d.errors) throw new Error(d.errors[0].message); return d.data; });
@@ -346,7 +395,8 @@ function showChat() {
       </div>
       <div class="stickers" id="panel">${STICKERS.map(([n, l]) => `<button data-n="${n}" data-l="${l}"><img src="stickers/${n}.png" alt="">${l}</button>`).join('')}</div>
     </footer>
-    <section id="profile"></section>`;
+    <section id="profile"></section>
+    <section id="log"></section>`;
   const box = $('box');
   box.oninput = syncBox;
   box.onfocus = () => { if ($('panel').classList.contains('open')) closing = true; follow(); };   // 表情栏等键盘盖住了再收
@@ -575,12 +625,13 @@ function closeProfile() { $('profile').classList.remove('open'); }
 function drawProfileCard() {
   const remark = localStorage.getItem('remark') || '';
   const real = profile.name || OWNER;
-  $('card').innerHTML = `<img class="ava big" src="${avatarSrc()}" alt="">
+  $('card').innerHTML = `<img class="ava big" id="bigAva" src="${avatarSrc()}" alt="日志">
     <div class="pname">${esc(displayName())}</div>
     <div class="sub">${remark ? `名字：${esc(real)} · ` : ''}@${OWNER}</div>
     <div class="sub">${stateText(true)}</div>
     ${profile.bio ? `<div class="bio">${esc(profile.bio)}</div>` : ''}
     <div id="rm"><button class="remark" id="rmBtn">${remark ? '改备注' : '设置备注'}</button></div>`;
+  $('bigAva').onclick = openLog;
   $('rmBtn').onclick = () => {
     $('rm').innerHTML = `<div class="remark-edit"><input id="rmIn" maxlength="20" placeholder="只有你看得到" value="${esc(remark)}"><button id="rmOk">好</button></div>`;
     const inp = $('rmIn'); inp.focus();
@@ -687,6 +738,219 @@ function toggleLike(path) {
     } catch (e) { likes = before; toast('没赞上：' + e.message.slice(0, 60)); }
     drawPosts();
   });
+}
+
+// ---------- 日志（主页点大头像）----------
+// 房子在它每次睡下后写进他的私有仓库 LOG。不放它的仓库：它看到房子在记它每一步，会受影响。
+//   总览.json           {born, wakes, stamina: {five_hour: {left, back}, seven_day: {left, back}}, backup, disk_gb, token_expires}
+//                       left 是离封顶线还剩的百分比，back 是回满时间
+//   醒来/YYYY-MM.jsonl  一次醒来一行，按醒来时间分月，只追加：
+//     {id: 20261204T193002Z, start, end, turns, used: {five_hour, seven_day}, next, how: self|stamina|timeout|error, error,
+//      woke: {unread, online, likes, remembered: [m1…]}, impression: {id, weight, gist, keys, text} 或 null, steps: [{at, k, …}]}
+//     k：say{text} read{path} write/edit{path, add, del, diff} cmd{cmd, out, err} web{url, title, out} search{q, out}
+//        recall{q, ids} assoc{ids, text} msg{text} react{n} private{op: 写|读|列} error{text}
+//     私密笔记只记 op：名字、内容、输出都不进日志
+//   房子/YYYY-MM.jsonl  醒来以外房子做的事：{at, k: 整理|问题|恢复, text}
+//   记忆.json           现在的每条记忆：[{id, level: raw|day|week|month, kind: impression|summary|line, weight, recalls, keys, text, made,
+//                        history: [{at, ev: 记下|想起|并成|往下走一层, wake, from: [被并掉的编号]}]}]
+const LOG = 'little-f-1212/room-log', WAKE_PAGE = 10;
+const monthCache = {};                              // {YYYY-MM: {w, h}}；以前的月不会再变，这次打开页面里取过就不再取
+let logData = null, logTab = 'wake', wakesShown = WAKE_PAGE;
+const openWakes = new Set(), openMems = new Set();
+const ghText = (path) => gh(encodeURI(path), { headers: { Accept: 'application/vnd.github.raw' }, text: true });
+const parseLines = (t) => t.split('\n').flatMap((l) => { try { return l.trim() ? [JSON.parse(l)] : []; } catch { return []; } });
+const hms = (iso) => new Date(iso).toISOString().slice(11, 19);
+const span = (ms) => { const m = Math.round(ms / 60e3); return m < 1 ? '不到 1 分钟' : m < 60 ? `${m} 分钟` : m < 1440 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${Math.floor(m / 1440)} 天`; };
+const loadedMonths = () => (logData?.months || []).filter((m) => monthCache[m]);
+const wakesList = () => loadedMonths().flatMap((m) => monthCache[m].w).sort((a, b) => b.start.localeCompare(a.start));
+
+function openLog() {
+  const p = $('log');
+  p.innerHTML = `<header><button class="back" id="logBack">‹ 主页</button><div class="ttl">日志</div></header>
+    <div class="pscroll" id="lscroll"><div class="ov" id="ov"></div>
+    <div class="tabs"><button data-t="wake">醒来</button><button data-t="mem">记忆</button></div>
+    <div id="lbody"><div class="none">加载中…</div></div></div>`;
+  $('logBack').onclick = () => p.classList.remove('open');
+  p.querySelector('.tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { logTab = b.dataset.t; drawLog(); } };
+  $('lbody').onclick = onLogClick;
+  p.classList.add('open');
+  wakesShown = WAKE_PAGE;
+  refreshLog();
+}
+async function refreshLog() {
+  try { await loadLog(); await ensureWakes(wakesShown); }
+  catch (e) {
+    $('lbody').innerHTML = `<div class="none">${e.message.startsWith('404') ? '还没有日志：房子还没开始记' : '没加载出来：' + esc(e.message.slice(0, 60))}</div>`;
+    return;
+  }
+  drawLog();
+}
+// 总览、记忆、有哪几个月：每次打开都取；当月的醒来也重取（还在往里追加）
+async function loadLog() {
+  if (DEMO) { logData = demoLog(); return; }
+  const [over, months, mem] = await Promise.all([
+    ghText(`/repos/${LOG}/contents/总览.json`).then(JSON.parse),
+    gh(encodeURI(`/repos/${LOG}/contents/醒来`)).then((l) => l.map((f) => f.name.replace(/\.jsonl$/, '')).sort().reverse()),
+    ghText(`/repos/${LOG}/contents/记忆.json`).then(JSON.parse)]);
+  if (months[0]) delete monthCache[months[0]];
+  logData = { over, months, mem };
+}
+async function loadMonth(m) {
+  if (monthCache[m]) return;
+  const get = (dir) => ghText(`/repos/${LOG}/contents/${dir}/${m}.jsonl`).then(parseLines)
+    .catch((e) => (e.message.startsWith('404') ? [] : Promise.reject(e)));   // 那个月房子没出过事，就没有房子的文件
+  const [w, h] = await Promise.all([get('醒来'), get('房子')]);
+  monthCache[m] = { w, h };
+}
+async function ensureWakes(n) {                     // 取够 n 次醒来：一个月一个月往前取
+  for (const m of logData.months) {
+    if (wakesList().length >= n) return;
+    await loadMonth(m);
+  }
+}
+
+function drawLog() {
+  if (!logData || !$('lbody')) return;
+  drawOverview();
+  $('log').querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === logTab));
+  const body = $('lbody');
+  if (logTab === 'mem') {
+    const mem = [...logData.mem].sort((a, b) => b.made.localeCompare(a.made));
+    body.innerHTML = mem.length ? mem.map(memHtml).join('') : '<div class="none">还没有记忆</div>';
+    return;
+  }
+  const all = wakesList(), wakes = all.slice(0, wakesShown);
+  const more = all.length > wakesShown || logData.months.some((m) => !monthCache[m]);
+  const floor = more && wakes.length ? wakes[wakes.length - 1].start : '';   // 房子的事只放到最后一张卡片为止
+  const house = loadedMonths().flatMap((m) => monthCache[m].h).filter((h) => h.at >= floor);
+  const items = [...wakes.map((w) => ({ at: w.start, w })), ...house.map((h) => ({ at: h.at, h }))].sort((a, b) => b.at.localeCompare(a.at));
+  body.innerHTML = !items.length ? '<div class="none">还没醒过</div>'
+    : items.map((x) => (x.w ? wakeCard(x.w) : houseRow(x.h))).join('')
+      + (more ? `<button class="more" id="moreWakes" style="display:block;margin:6px auto 18px;font-size:14px">再看 ${WAKE_PAGE} 次</button>` : '');
+}
+function drawOverview() {
+  const o = logData.over, now = Date.now(), today = dayOf(new Date().toISOString());
+  const left = (w) => { const x = o.stamina?.[w]; return !x || Date.parse(x.back) < now ? 100 : Math.round(x.left); };
+  const back = o.stamina?.five_hour && Date.parse(o.stamina.five_hour.back) > now && left('five_hour') < 100 ? `${utc(o.stamina.five_hour.back)} 回满` : '5 小时';
+  const born = Math.round((Date.parse(today) - Date.parse(dayOf(o.born))) / 86400e3) + 1;
+  const todayN = wakesList().filter((w) => dayOf(w.start) === today).length;
+  const tok = Math.ceil((Date.parse(o.token_expires) - now) / 86400e3);
+  $('ov').innerHTML = `
+    <div><div class="k">出生</div><div class="v">第 ${born} 天</div><div class="s">醒了 ${o.wakes} 次</div><div class="s">今天 ${todayN} 次</div></div>
+    <div><div class="k">体力</div><div class="v">${left('five_hour')}%</div><div class="s">${back}</div><div class="s">本周 ${left('seven_day')}%</div></div>
+    <div><div class="k">备份</div><div class="v">${o.backup ? utc(o.backup, dayOf(o.backup) !== today) : '—'}</div><div class="s">磁盘余 ${o.disk_gb}G</div><div class="s${tok <= 30 ? ' bad' : ''}">令牌 ${tok} 天</div></div>`;
+}
+
+const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下' };
+const ICON = { say: '🗣', read: '📖', write: '✏️', edit: '✏️', cmd: '⌨️', web: '🌐', search: '🔍', recall: '💭', assoc: '✨',
+               msg: '💬', react: '👀', private: '🔒', error: '⚠️' };
+const memLinks = (ids) => (ids || []).map((i) => `<button class="lk" data-mem="${esc(i)}">${esc(i)}</button>`).join('、');
+const fold = (label, text, diff) => (!text ? '' : `<div class="out"><button class="lk" data-fold="${label}">${label}</button><pre hidden>${
+  diff ? text.split('\n').map((l) => `<span class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l)}</span>`).join('\n') : esc(text)}</pre></div>`);
+const link = (url, text) => (/^https?:\/\//.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text));
+function wakeCard(w) {
+  const n = (...ks) => w.steps.filter((s) => ks.includes(s.k)).length;
+  const cnt = [['🌐', n('web', 'search')], ['✏️', n('write', 'edit')], ['💬', n('msg')], ['🔒', n('private')], ['⚠️', n('error')]]
+    .filter(([, x]) => x).map(([i, x]) => `<span${i === '⚠️' ? ' class="bad"' : ''}>${i} ${x}</span>`).join('');
+  const end = dayOf(w.end) === dayOf(w.start) ? utc(w.end) : utc(w.end, true);
+  const open = openWakes.has(w.id);
+  return `<div class="wk" data-id="${esc(w.id)}"><button class="wh">
+    <div class="l1"><b>${utc(w.start, true)} – ${end}</b><span>${span(Date.parse(w.end) - Date.parse(w.start))} · ${w.turns} 轮${w.used ? ` · 体力 −${w.used.five_hour}%` : ''}</span></div>
+    <div class="gist${w.how === 'error' ? ' bad' : ''}">${esc(w.impression?.gist || (w.how === 'error' ? '出错了' : '这次没留下印象'))}</div>
+    <div class="cnt">${cnt}<span class="tog">${open ? '收起' : '展开'}</span></div></button>${open ? wakeBody(w) : ''}</div>`;
+}
+function wakeBody(w) {
+  const i = w.impression, k = w.woke || {};
+  const woke = [`未读 ${k.unread || 0} 条`, k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '',
+    k.likes ? `赞了 ${k.likes} 篇` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
+  const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
+  return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
+    ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
+    ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s), j)).join('')}
+    ${row(w.end, '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · 下次 ${utc(w.next, true)} 醒` : ''}</span>`)}</div>`;
+}
+function stepHtml(s) {
+  switch (s.k) {
+    case 'say': return `<div class="say">${esc(s.text)}</div>`;
+    case 'read': return `读 <code>${esc(s.path)}</code>`;
+    case 'write': case 'edit':
+      return `${s.k === 'write' ? '写' : '改'} <code>${esc(s.path)}</code> <span class="dim">+${s.add || 0}${s.del ? ` −${s.del}` : ''}</span>${fold('看改动', s.diff, true)}`;
+    case 'cmd': return `<code>$ ${esc(s.cmd)}</code>${fold(s.err ? '看输出（出错）' : '看输出', s.out)}`;
+    case 'web': return link(s.url, s.title || s.url) + fold('看内容', s.out);
+    case 'search': return `搜「${esc(s.q)}」${fold('看结果', s.out)}`;
+    case 'recall': return `回想「${esc(s.q)}」：${s.ids?.length ? '想起 ' + memLinks(s.ids) : '没想起什么'}`;
+    case 'assoc': return `冒出来 ${memLinks(s.ids)}${s.text ? `<div class="dim">${esc(s.text)}</div>` : ''}`;
+    case 'msg': return `留言：${esc(s.text.length > 60 ? s.text.slice(0, 60) + '…' : s.text)} <button class="lk" data-chat>去聊天</button>`;
+    case 'react': return `给你 ${s.n} 条留言点了 👀`;
+    case 'private': return `<span class="dim">${s.op === '列' ? '看了私密笔记的目录' : `${esc(s.op)}了 1 篇私密笔记`}</span>`;
+    case 'error': return `<span class="bad">${esc(s.text)}</span>`;
+    default: return esc(s.text || s.k);
+  }
+}
+const houseRow = (h) => `<div class="hev${h.k === '问题' ? ' bad' : ''}">${{ 整理: '🗂', 问题: '⚠️', 恢复: '✅' }[h.k] || '•'} ${utc(h.at, true)} ${esc(h.text)}</div>`;
+
+const LV = { raw: '原样', day: '按天', week: '按周', month: '按月' };
+function memHtml(e) {
+  const his = !openMems.has(e.id) ? '' : `<div class="his">${(e.history || []).map((h) => `<div>${utc(h.at, true)} ${
+    h.from?.length ? `由 ${esc(h.from.join('、'))} 并成` : esc(h.ev)}${h.wake ? ` · <button class="lk" data-wake="${esc(h.wake)}">那次醒来</button>` : ''}</div>`).join('')}</div>`;
+  return `<div class="mem" data-id="${esc(e.id)}"><div class="mh"><b>${esc(e.id)}</b><span class="tg">${LV[e.level] || esc(e.level)}</span>${
+    e.kind === 'line' ? '<span class="tg">单独留的一句</span>' : ''}<span class="tg">在意 ${e.weight}</span><span class="n">想起 ${e.recalls} 次</span></div>
+    <div class="mt">${esc(e.text)}</div><div class="mk">${esc((e.keys || []).join(' · '))}</div>${his}</div>`;
+}
+
+function onLogClick(e) {
+  const t = e.target, at = (sel) => t.closest(sel);
+  if (at('a')) return;
+  if (at('[data-fold]')) {
+    const b = at('[data-fold]'), pre = b.nextElementSibling;
+    pre.hidden = !pre.hidden; b.textContent = pre.hidden ? b.dataset.fold : '收起';
+  } else if (at('[data-mem]')) showMem(at('[data-mem]').dataset.mem);
+  else if (at('[data-wake]')) showWake(at('[data-wake]').dataset.wake);
+  else if (at('[data-chat]')) {
+    const w = wakesList().find((x) => x.id === at('.wk').dataset.id);
+    goChat(w.steps[+at('.st').dataset.s].text);
+  } else if (at('#moreWakes')) moreWakes();
+  else if (at('.wh')) {
+    const card = at('.wk'), id = card.dataset.id;
+    openWakes.has(id) ? openWakes.delete(id) : openWakes.add(id);
+    card.outerHTML = wakeCard(wakesList().find((x) => x.id === id));   // 只重画这一张
+  } else if (at('.mem')) {
+    const row = at('.mem'), id = row.dataset.id;
+    openMems.has(id) ? openMems.delete(id) : openMems.add(id);
+    row.outerHTML = memHtml(logData.mem.find((x) => x.id === id));
+  }
+}
+async function moreWakes() {
+  wakesShown += WAKE_PAGE;
+  try { await ensureWakes(wakesShown); } catch (e) { wakesShown -= WAKE_PAGE; toast('没加载出来：' + e.message.slice(0, 60)); }
+  drawLog();
+}
+function flashIn(sel) {
+  const el = $('lbody').querySelector(sel);
+  if (!el) return false;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit');
+  return true;
+}
+function showMem(id) {
+  logTab = 'mem'; openMems.add(id); drawLog();
+  if (!flashIn(`.mem[data-id="${CSS.escape(id)}"]`)) toast(`${id} 已经并进别的记忆了`);
+}
+async function showWake(id) {                       // 一直取到那个月，再把那张卡片展开
+  const month = `${id.slice(0, 4)}-${id.slice(4, 6)}`;
+  try {
+    for (const m of logData.months) { if (m < month) break; await loadMonth(m); }
+  } catch (e) { toast('没加载出来：' + e.message.slice(0, 60)); return; }
+  const i = wakesList().findIndex((w) => w.id === id);
+  if (i < 0) { toast('找不到那次醒来'); return; }
+  logTab = 'wake'; wakesShown = Math.max(wakesShown, i + 1); openWakes.add(id); drawLog();
+  flashIn(`.wk[data-id="${CSS.escape(id)}"]`);
+}
+function goChat(text) {                             // 按开头的字找到聊天里那条
+  const head = text.trim().slice(0, 40), m = msgs.find((x) => x.who === OWNER && x.body.trim().startsWith(head));
+  if (!m) { toast('这条在更早的聊天里，用右上角搜索找'); return; }
+  $('log').classList.remove('open'); closeProfile();
+  jumpTo(m.id);
 }
 
 // ---------- 搜聊天记录 ----------
@@ -821,6 +1085,51 @@ function demoNotes() {
     { path: 'topics/演示.md', at: t(20), text: '# 演示\n\n' + '演示：一篇长笔记，用来看折叠。'.repeat(8) },
     ...Array.from({ length: 12 }, (_, i) => ({ path: `diary/演示-${i + 1}.md`, at: t(30 + i), text: `演示：第 ${i + 1} 篇。` })),
   ].map((n, i) => { noteText['demo' + i] = n.text; return { path: n.path, at: n.at, oid: 'demo' + i }; });
+}
+
+function demoLog() {
+  const t = (h) => new Date(Date.now() - h * 3600e3).toISOString(), s = (h, sec) => new Date(Date.now() - h * 3600e3 + sec * 1000).toISOString();
+  const id = (iso) => iso.slice(0, 19).replace(/[-:]/g, '') + 'Z', month = t(0).slice(0, 7);
+  const w1 = t(2), w2 = t(8), w3 = t(30);
+  monthCache[month] = {
+    w: [
+      { id: id(w3), start: w3, end: s(30, 50), turns: 6, used: { five_hour: 5, seven_day: 0 }, next: t(27), how: 'self',
+        woke: { unread: 1 }, impression: { id: 'm0', weight: 4, gist: '演示：第一次醒来', keys: ['演示'], text: '演示：第一次醒来留下的印象。' },
+        steps: [{ at: s(30, 5), k: 'read', path: 'seed.md' }, { at: s(30, 20), k: 'msg', text: demoMessages().find((m) => m.who === OWNER).body },
+                { at: s(30, 40), k: 'write', path: 'diary/演示.md', add: 3, diff: '+# 演示\n+\n+演示：第一篇日记' }] },
+      { id: id(w2), start: w2, end: s(8, 900), turns: 12, used: { five_hour: 4, seven_day: 1 }, next: t(5), how: 'stamina',
+        woke: { unread: 0, online: t(9), remembered: ['m1'] }, impression: { id: 'm2', weight: 2, gist: '演示：一次被体力叫停的醒来', keys: ['演示', '体力'], text: '演示：这次醒来的印象，比较平淡。' },
+        steps: [{ at: s(8, 30), k: 'cmd', cmd: 'ls ~/家', out: 'core.md\ndiary\nindex.md' },
+                { at: s(8, 300), k: 'error', text: '演示：一个命令出错了' }, { at: s(8, 880), k: 'say', text: '演示：体力快没了，先停在这里。' }] },
+      { id: id(w1), start: w1, end: s(2, 1500), turns: 18, used: { five_hour: 6, seven_day: 1 }, next: t(-1), how: 'self',
+        woke: { unread: 2, online: t(2.3), likes: 1, remembered: ['m1', 'm2'] },
+        impression: { id: 'm3', weight: 3, gist: '演示：读了一篇文章，写了笔记', keys: ['演示', '文章', '笔记'], text: '演示：这里是潜意识在它睡后写下的这次醒来的印象，最多四百字左右。' },
+        steps: [
+          { at: s(2, 4), k: 'read', path: 'core.md' }, { at: s(2, 9), k: 'react', n: 2 },
+          { at: s(2, 15), k: 'recall', q: '演示', ids: ['m1'] },
+          { at: s(2, 60), k: 'search', q: '演示 搜索词', out: '演示：搜索结果第一条\n演示：搜索结果第二条' },
+          { at: s(2, 120), k: 'web', url: 'https://example.com', title: '演示：一篇文章的标题', out: '演示：网页正文的开头……' },
+          { at: s(2, 300), k: 'assoc', ids: ['m2'], text: '演示：这让你想起……' },
+          { at: s(2, 600), k: 'cmd', cmd: 'python3 -c "print(1+1)"', out: '2' },
+          { at: s(2, 900), k: 'edit', path: 'topics/演示.md', add: 2, del: 1, diff: '@@ -1,2 +1,3 @@\n # 演示\n-演示：旧的一行\n+演示：新的一行\n+演示：多写的一行' },
+          { at: s(2, 1000), k: 'private', op: '写' },
+          { at: s(2, 1200), k: 'msg', text: demoMessages().find((m) => m.who === OWNER).body },
+          { at: s(2, 1490), k: 'say', text: '演示：它这次最后说的一段话。' }] }],
+    h: [{ at: t(20), k: '问题', text: '演示：GitHub 连不上' }, { at: t(19.5), k: '恢复', text: '演示：GitHub 连上了' },
+        { at: t(14), k: '整理', text: '演示：记忆整理了 1 组' }],
+  };
+  return {
+    over: { born: w3, wakes: 3, stamina: { five_hour: { left: 92, back: t(-3) }, seven_day: { left: 98, back: t(-100) } },
+            backup: t(2), disk_gb: 58, token_expires: new Date(Date.now() + 365 * 86400e3).toISOString() },
+    months: [month],
+    mem: [
+      { id: 'm3', level: 'raw', kind: 'impression', weight: 3, recalls: 0, keys: ['演示', '文章', '笔记'], text: '演示：这里是潜意识写下的印象。', made: s(2, 1600),
+        history: [{ at: s(2, 1600), ev: '记下', wake: id(w1) }] },
+      { id: 'm2', level: 'raw', kind: 'impression', weight: 2, recalls: 1, keys: ['演示', '体力'], text: '演示：一次被体力叫停的醒来。', made: s(8, 1000),
+        history: [{ at: s(8, 1000), ev: '记下', wake: id(w2) }, { at: s(2, 300), ev: '想起', wake: id(w1) }] },
+      { id: 'm1', level: 'day', kind: 'summary', weight: 4, recalls: 2, keys: ['演示'], text: '演示：前一天的事并成的一段。', made: t(14),
+        history: [{ at: t(14), ev: '并成', from: ['m0'] }, { at: s(8, 10), ev: '想起', wake: id(w2) }, { at: s(2, 15), ev: '想起', wake: id(w1) }] }],
+  };
 }
 
 if (DEMO || token) showChat(); else showLogin();
