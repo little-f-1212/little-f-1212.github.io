@@ -829,14 +829,18 @@ function drawLog() {
     body.innerHTML = mem.length ? mem.map(memHtml).join('') : '<div class="none">还没有记忆</div>';
     return;
   }
+  const t = timeline();
+  body.innerHTML = !t.items.length ? '<div class="none">还没醒过</div>' : t.items.map(itemHtml).join('') + (t.more ? MORE_BTN : '');
+}
+const MORE_BTN = `<button class="more" id="moreWakes" style="display:block;margin:6px auto 18px;font-size:14px">再看 ${WAKE_PAGE} 次</button>`;
+const itemHtml = (x) => (x.w ? wakeCard(x.w) : houseRow(x.h));
+function timeline() {                               // 前 wakesShown 次醒来和其间房子的事，新的在前
   const all = wakesList(), wakes = all.slice(0, wakesShown);
   const more = all.length > wakesShown || logData.days.some((d) => !dayCache[d]);
   const floor = more && wakes.length ? wakes[wakes.length - 1].start : '';   // 房子的事只放到最后一张卡片为止
   const house = loadedDays().flatMap((d) => dayCache[d].h).filter((h) => h.at >= floor);
   const items = [...wakes.map((w) => ({ at: w.start, w })), ...house.map((h) => ({ at: h.at, h }))].sort((a, b) => b.at.localeCompare(a.at));
-  body.innerHTML = !items.length ? '<div class="none">还没醒过</div>'
-    : items.map((x) => (x.w ? wakeCard(x.w) : houseRow(x.h))).join('')
-      + (more ? `<button class="more" id="moreWakes" style="display:block;margin:6px auto 18px;font-size:14px">再看 ${WAKE_PAGE} 次</button>` : '');
+  return { items, more };
 }
 function drawOverview() {
   const o = logData.over, now = Date.now(), today = dayOf(new Date().toISOString());
@@ -934,10 +938,14 @@ function onLogClick(e) {
     row.outerHTML = memHtml(logData.mem.find((x) => x.id === id));
   }
 }
-async function moreWakes() {
+async function moreWakes() {                       // 只把更早的接在后面，已展开的卡片不动
+  const had = timeline().items.length;
   wakesShown += WAKE_PAGE;
-  try { await ensureWakes(wakesShown); } catch (e) { wakesShown -= WAKE_PAGE; toast('没加载出来：' + e.message.slice(0, 60)); }
-  drawLog();
+  try { await ensureWakes(wakesShown); } catch (e) { wakesShown -= WAKE_PAGE; toast('没加载出来：' + e.message.slice(0, 60)); return; }
+  const t = timeline(), btn = $('moreWakes');
+  if (!btn || logTab !== 'wake') return drawLog();
+  btn.insertAdjacentHTML('beforebegin', t.items.slice(had).map(itemHtml).join(''));
+  if (!t.more) btn.remove();
 }
 function flashIn(sel) {
   const el = $('lbody').querySelector(sel);
