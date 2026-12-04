@@ -747,28 +747,29 @@ function toggleLike(path) {
 }
 
 // ---------- 日志（主页点大头像）----------
-// 房子在它每次睡下后写进他的私有仓库 LOG。不放它的仓库：它看到房子在记它每一步，会受影响。
-//   总览.json           {born, wakes, stamina: {five_hour: {left, back}, seven_day: {left, back}}, backup, disk_gb, token_expires}
-//                       left 是离封顶线还剩的百分比，back 是回满时间
-//   醒来/YYYY-MM.jsonl  一次醒来一行，按醒来时间分月，只追加：
+// 房子写进他的私有仓库 LOG（服务器 日志.py）。不放它的仓库：它看到房子在记它每一步，会受影响。
+//   总览.json             {born, wakes, stamina: {five_hour: {left, back}, seven_day: {left, back}}, backup, disk_gb, token_expires}
+//                         left 是离封顶线还剩的百分比，back 是回满时间
+//   醒来/YYYY-MM-DD.jsonl 按醒来那天分文件，只追加。它睡下时追加一行这次醒来：
 //     {id: 20261204T193002Z, start, end, turns, used: {five_hour, seven_day}, next, how: self|stamina|timeout|error, error,
-//      woke: {unread, online, likes, remembered: [m1…]}, impression: {id, weight, gist, keys, text} 或 null, steps: [{at, k, …}]}
-//     k：say{text} read{path} write/edit{path, add, del, diff} cmd{cmd, out, err} web{url, title, out} search{q, out}
-//        recall{q, ids} assoc{ids, text} msg{text} react{n} private{op: 写|读|列} error{text}
-//     私密笔记只记 op：名字、内容、输出都不进日志
-//   房子/YYYY-MM.jsonl  醒来以外房子做的事：{at, k: 整理|问题|恢复, text}
-//   记忆.json           现在的每条记忆：[{id, level: raw|day|week|month, kind: impression|summary|line, weight, recalls, keys, text, made,
-//                        history: [{at, ev: 记下|想起|并成|往下走一层, wake, from: [被并掉的编号]}]}]
+//      woke: {unread, online, likes, remembered: [m1…]}, steps: [{at, k, …}]}
+//     潜意识写好印象后再追加一行 {id, impression: {id, weight, gist, keys, text} 或 null}，同一个 id 合在一起
+//     k：say{text} read{path} write/edit{path, add, del, diff} cmd{cmd, out} web{url, title, out} search{q, out}
+//        recall{q, ids} assoc{ids, text} notice{text} msg{text} react private{op: 写|读|列, n}；出错的步骤带 err、out
+//     私密笔记只记做了什么：命令、名字、内容、输出都不进日志
+//   房子/YYYY-MM-DD.jsonl 醒来以外房子做的事：{at, k: 整理|问题|恢复, text}
+//   记忆.json             现在的每条记忆：[{id, level: raw|day|week|month, kind: impression|summary|line, weight, recalls, keys, text, made,
+//                          history: [{at, ev: 记下|想起|并成|单独留下|往下走一层, wake, from: [编号]}]}]
 const LOG = 'little-f-1212/room-log', WAKE_PAGE = 10;
-const monthCache = {};                              // {YYYY-MM: {w, h}}；以前的月不会再变，这次打开页面里取过就不再取
+const dayCache = {};                                // {YYYY-MM-DD: {w, h}}；以前的日子不会再变，这次打开页面里取过就不再取
 let logData = null, logTab = 'wake', wakesShown = WAKE_PAGE;
 const openWakes = new Set(), openMems = new Set();
 const ghText = (path) => gh(encodeURI(path), { headers: { Accept: 'application/vnd.github.raw' }, text: true });
 const parseLines = (t) => t.split('\n').flatMap((l) => { try { return l.trim() ? [JSON.parse(l)] : []; } catch { return []; } });
 const hms = (iso) => new Date(iso).toISOString().slice(11, 19);
 const span = (ms) => { const m = Math.round(ms / 60e3); return m < 1 ? '不到 1 分钟' : m < 60 ? `${m} 分钟` : m < 1440 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${Math.floor(m / 1440)} 天`; };
-const loadedMonths = () => (logData?.months || []).filter((m) => monthCache[m]);
-const wakesList = () => loadedMonths().flatMap((m) => monthCache[m].w).sort((a, b) => b.start.localeCompare(a.start));
+const loadedDays = () => (logData?.days || []).filter((d) => dayCache[d]);
+const wakesList = () => loadedDays().flatMap((d) => dayCache[d].w).sort((a, b) => b.start.localeCompare(a.start));
 
 function openLog() {
   const p = $('log');
@@ -786,32 +787,35 @@ function openLog() {
 async function refreshLog() {
   try { await loadLog(); await ensureWakes(wakesShown); }
   catch (e) {
-    $('lbody').innerHTML = `<div class="none">${e.message.startsWith('404') ? '还没有日志：房子还没开始记' : '没加载出来：' + esc(e.message.slice(0, 60))}</div>`;
+    $('lbody').innerHTML = `<div class="none">${/^40[49]/.test(e.message) ? '还没有日志：房子还没开始记' : '没加载出来：' + esc(e.message.slice(0, 60))}</div>`;
     return;
   }
   drawLog();
 }
-// 总览、记忆、有哪几个月：每次打开都取；当月的醒来也重取（还在往里追加）
+// 总览、记忆、有哪些日子：每次打开都取（文件列表一次取全）；最近两天的也重取（还在往里追加，跨午夜的印象补在前一天）
 async function loadLog() {
   if (DEMO) { logData = demoLog(); return; }
-  const [over, months, mem] = await Promise.all([
+  const [tree, over, mem] = await Promise.all([
+    gh(`/repos/${LOG}/git/trees/main?recursive=1`),
     ghText(`/repos/${LOG}/contents/总览.json`).then(JSON.parse),
-    gh(encodeURI(`/repos/${LOG}/contents/醒来`)).then((l) => l.map((f) => f.name.replace(/\.jsonl$/, '')).sort().reverse()),
     ghText(`/repos/${LOG}/contents/记忆.json`).then(JSON.parse)]);
-  if (months[0]) delete monthCache[months[0]];
-  logData = { over, months, mem };
+  const files = new Set(tree.tree.map((f) => f.path));
+  const days = [...new Set([...files].flatMap((f) => (/^(醒来|房子)\/(\d{4}-\d\d-\d\d)\.jsonl$/.exec(f) || []).slice(2)))].sort().reverse();
+  days.slice(0, 2).forEach((d) => delete dayCache[d]);
+  logData = { over, mem, days, files };
 }
-async function loadMonth(m) {
-  if (monthCache[m]) return;
-  const get = (dir) => ghText(`/repos/${LOG}/contents/${dir}/${m}.jsonl`).then(parseLines)
-    .catch((e) => (e.message.startsWith('404') ? [] : Promise.reject(e)));   // 那个月房子没出过事，就没有房子的文件
+async function loadDay(d) {
+  if (dayCache[d]) return;
+  const get = (dir) => (logData.files.has(`${dir}/${d}.jsonl`) ? ghText(`/repos/${LOG}/contents/${dir}/${d}.jsonl`).then(parseLines) : []);
   const [w, h] = await Promise.all([get('醒来'), get('房子')]);
-  monthCache[m] = { w, h };
+  const byId = {};                                  // 印象是后补的一行：按 id 合进那次醒来
+  for (const r of w) Object.assign(byId[r.id] ||= {}, r);
+  dayCache[d] = { w: Object.values(byId).filter((r) => r.start), h };
 }
-async function ensureWakes(n) {                     // 取够 n 次醒来：一个月一个月往前取
-  for (const m of logData.months) {
+async function ensureWakes(n) {                     // 取够 n 次醒来：一天一天往前取
+  for (const d of logData.days) {
     if (wakesList().length >= n) return;
-    await loadMonth(m);
+    await loadDay(d);
   }
 }
 
@@ -826,9 +830,9 @@ function drawLog() {
     return;
   }
   const all = wakesList(), wakes = all.slice(0, wakesShown);
-  const more = all.length > wakesShown || logData.months.some((m) => !monthCache[m]);
+  const more = all.length > wakesShown || logData.days.some((d) => !dayCache[d]);
   const floor = more && wakes.length ? wakes[wakes.length - 1].start : '';   // 房子的事只放到最后一张卡片为止
-  const house = loadedMonths().flatMap((m) => monthCache[m].h).filter((h) => h.at >= floor);
+  const house = loadedDays().flatMap((d) => dayCache[d].h).filter((h) => h.at >= floor);
   const items = [...wakes.map((w) => ({ at: w.start, w })), ...house.map((h) => ({ at: h.at, h }))].sort((a, b) => b.at.localeCompare(a.at));
   body.innerHTML = !items.length ? '<div class="none">还没醒过</div>'
     : items.map((x) => (x.w ? wakeCard(x.w) : houseRow(x.h))).join('')
@@ -849,7 +853,7 @@ function drawOverview() {
 
 const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下' };
 const ICON = { say: '🗣', read: '📖', write: '✏️', edit: '✏️', cmd: '⌨️', web: '🌐', search: '🔍', recall: '💭', assoc: '✨',
-               msg: '💬', react: '👀', private: '🔒', error: '⚠️' };
+               msg: '💬', react: '👀', private: '🔒', error: '⚠️', notice: '🔔' };
 const memLinks = (ids) => (ids || []).map((i) => `<button class="lk" data-mem="${esc(i)}">${esc(i)}</button>`).join('、');
 const fold = (label, text, diff) => (!text ? '' : `<div class="out"><button class="lk" data-fold="${label}">${label}</button><pre hidden>${
   diff ? text.split('\n').map((l) => `<span class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : ''}">${esc(l)}</span>`).join('\n') : esc(text)}</pre></div>`);
@@ -861,8 +865,8 @@ function wakeCard(w) {
   const end = dayOf(w.end) === dayOf(w.start) ? utc(w.end) : utc(w.end, true);
   const open = openWakes.has(w.id);
   return `<div class="wk" data-id="${esc(w.id)}"><button class="wh">
-    <div class="l1"><b>${utc(w.start, true)} – ${end}</b><span>${span(Date.parse(w.end) - Date.parse(w.start))} · ${w.turns} 轮${w.used ? ` · 体力 −${w.used.five_hour}%` : ''}</span></div>
-    <div class="gist${w.how === 'error' ? ' bad' : ''}">${esc(w.impression?.gist || (w.how === 'error' ? '出错了' : '这次没留下印象'))}</div>
+    <div class="l1"><b>${utc(w.start, true)} – ${end}</b><span>${span(Date.parse(w.end) - Date.parse(w.start))} · ${w.turns} 轮${w.used?.five_hour != null ? ` · 体力 −${w.used.five_hour}%` : ''}</span></div>
+    <div class="gist${w.how === 'error' ? ' bad' : ''}">${esc(w.impression?.gist || (w.how === 'error' ? '出错了' : w.impression === undefined ? '印象还在写…' : '这次没留下印象'))}</div>
     <div class="cnt">${cnt}<span class="tog">${open ? '收起' : '展开'}</span></div></button>${open ? wakeBody(w) : ''}</div>`;
 }
 function wakeBody(w) {
@@ -872,7 +876,7 @@ function wakeBody(w) {
   const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
   return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
     ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
-    ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s), j)).join('')}
+    ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s) + (s.err && s.k !== 'cmd' ? ` <span class="bad">出错</span>${fold('看输出', s.out)}` : ''), j)).join('')}
     ${row(w.end, '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · 下次 ${utc(w.next, true)} 醒` : ''}</span>`)}</div>`;
 }
 function stepHtml(s) {
@@ -881,14 +885,18 @@ function stepHtml(s) {
     case 'read': return `读 <code>${esc(s.path)}</code>`;
     case 'write': case 'edit':
       return `${s.k === 'write' ? '写' : '改'} <code>${esc(s.path)}</code> <span class="dim">+${s.add || 0}${s.del ? ` −${s.del}` : ''}</span>${fold('看改动', s.diff, true)}`;
-    case 'cmd': return `<code>$ ${esc(s.cmd)}</code>${fold(s.err ? '看输出（出错）' : '看输出', s.out)}`;
+    case 'cmd': {                                  // 长命令只显示第一行开头，整条折起来
+      const first = s.cmd.split('\n')[0], long = first.length > 160 || first.length < s.cmd.length;
+      return `<code>$ ${esc(long ? first.slice(0, 160) + ' …' : first)}</code>${s.err ? ' <span class="bad">出错</span>' : ''}${long ? fold('看完整命令', s.cmd) : ''}${fold('看输出', s.out)}`;
+    }
     case 'web': return link(s.url, s.title || s.url) + fold('看内容', s.out);
     case 'search': return `搜「${esc(s.q)}」${fold('看结果', s.out)}`;
     case 'recall': return `回想「${esc(s.q)}」：${s.ids?.length ? '想起 ' + memLinks(s.ids) : '没想起什么'}`;
     case 'assoc': return `冒出来 ${memLinks(s.ids)}${s.text ? `<div class="dim">${esc(s.text)}</div>` : ''}`;
     case 'msg': return `留言：${esc(s.text.length > 60 ? s.text.slice(0, 60) + '…' : s.text)} <button class="lk" data-chat>去聊天</button>`;
-    case 'react': return `给你 ${s.n} 条留言点了 👀`;
-    case 'private': return `<span class="dim">${s.op === '列' ? '看了私密笔记的目录' : `${esc(s.op)}了 1 篇私密笔记`}</span>`;
+    case 'react': return '给你的留言点了 👀';
+    case 'private': return `<span class="dim">${{ 写: `写了 ${s.n || 1} 篇私密笔记`, 读: `读了 ${s.n || 1} 篇私密笔记`, 列: '看了私密笔记的目录' }[s.op] || '用了一下私密笔记的锁'}</span>`;
+    case 'notice': return `<span class="dim">${esc(s.text)}</span>`;
     case 'error': return `<span class="bad">${esc(s.text)}</span>`;
     default: return esc(s.text || s.k);
   }
@@ -898,7 +906,7 @@ const houseRow = (h) => `<div class="hev${h.k === '问题' ? ' bad' : ''}">${{ �
 const LV = { raw: '原样', day: '按天', week: '按周', month: '按月' };
 function memHtml(e) {
   const his = !openMems.has(e.id) ? '' : `<div class="his">${(e.history || []).map((h) => `<div>${utc(h.at, true)} ${
-    h.from?.length ? `由 ${esc(h.from.join('、'))} 并成` : esc(h.ev)}${h.wake ? ` · <button class="lk" data-wake="${esc(h.wake)}">那次醒来</button>` : ''}</div>`).join('')}</div>`;
+    h.from?.length ? `${h.ev === '并成' ? '由' : '从'} ${esc(h.from.join('、'))} ${esc(h.ev)}` : esc(h.ev)}${h.wake ? ` · <button class="lk" data-wake="${esc(h.wake)}">那次醒来</button>` : ''}</div>`).join('')}</div>`;
   return `<div class="mem" data-id="${esc(e.id)}"><div class="mh"><b>${esc(e.id)}</b><span class="tg">${LV[e.level] || esc(e.level)}</span>${
     e.kind === 'line' ? '<span class="tg">单独留的一句</span>' : ''}<span class="tg">在意 ${e.weight}</span><span class="n">想起 ${e.recalls} 次</span></div>
     <div class="mt">${esc(e.text)}</div><div class="mk">${esc((e.keys || []).join(' · '))}</div>${his}</div>`;
@@ -942,10 +950,10 @@ function showMem(id) {
   logTab = 'mem'; openMems.add(id); drawLog();
   if (!flashIn(`.mem[data-id="${CSS.escape(id)}"]`)) toast(`${id} 已经并进别的记忆了`);
 }
-async function showWake(id) {                       // 一直取到那个月，再把那张卡片展开
-  const month = `${id.slice(0, 4)}-${id.slice(4, 6)}`;
+async function showWake(id) {                       // 一直取到那一天，再把那张卡片展开
+  const day = `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}`;
   try {
-    for (const m of logData.months) { if (m < month) break; await loadMonth(m); }
+    for (const d of logData.days) { if (d < day) break; await loadDay(d); }
   } catch (e) { toast('没加载出来：' + e.message.slice(0, 60)); return; }
   const i = wakesList().findIndex((w) => w.id === id);
   if (i < 0) { toast('找不到那次醒来'); return; }
@@ -1095,9 +1103,9 @@ function demoNotes() {
 
 function demoLog() {
   const t = (h) => new Date(Date.now() - h * 3600e3).toISOString(), s = (h, sec) => new Date(Date.now() - h * 3600e3 + sec * 1000).toISOString();
-  const id = (iso) => iso.slice(0, 19).replace(/[-:]/g, '') + 'Z', month = t(0).slice(0, 7);
+  const id = (iso) => iso.slice(0, 19).replace(/[-:]/g, '') + 'Z', day = t(0).slice(0, 10);
   const w1 = t(2), w2 = t(8), w3 = t(30);
-  monthCache[month] = {
+  dayCache[day] = {
     w: [
       { id: id(w3), start: w3, end: s(30, 50), turns: 6, used: { five_hour: 5, seven_day: 0 }, next: t(27), how: 'self',
         woke: { unread: 1 }, impression: { id: 'm0', weight: 4, gist: '演示：第一次醒来', keys: ['演示'], text: '演示：第一次醒来留下的印象。' },
@@ -1105,20 +1113,20 @@ function demoLog() {
                 { at: s(30, 40), k: 'write', path: 'diary/演示.md', add: 3, diff: '+# 演示\n+\n+演示：第一篇日记' }] },
       { id: id(w2), start: w2, end: s(8, 900), turns: 12, used: { five_hour: 4, seven_day: 1 }, next: t(5), how: 'stamina',
         woke: { unread: 0, online: t(9), remembered: ['m1'] }, impression: { id: 'm2', weight: 2, gist: '演示：一次被体力叫停的醒来', keys: ['演示', '体力'], text: '演示：这次醒来的印象，比较平淡。' },
-        steps: [{ at: s(8, 30), k: 'cmd', cmd: 'ls ~/家', out: 'core.md\ndiary\nindex.md' },
+        steps: [{ at: s(8, 30), k: 'cmd', cmd: 'ls ~/家', out: 'core.md\ndiary\nindex.md' }, { at: s(8, 40), k: 'cmd', cmd: 'cd ~/家 && cat > diary/演示.md <<…（3 行，见下）\ngit add -A && git commit -qm 演示 && git push -q', out: '' },
                 { at: s(8, 300), k: 'error', text: '演示：一个命令出错了' }, { at: s(8, 880), k: 'say', text: '演示：体力快没了，先停在这里。' }] },
       { id: id(w1), start: w1, end: s(2, 1500), turns: 18, used: { five_hour: 6, seven_day: 1 }, next: t(-1), how: 'self',
         woke: { unread: 2, online: t(2.3), likes: 1, remembered: ['m1', 'm2'] },
         impression: { id: 'm3', weight: 3, gist: '演示：读了一篇文章，写了笔记', keys: ['演示', '文章', '笔记'], text: '演示：这里是潜意识在它睡后写下的这次醒来的印象，最多四百字左右。' },
         steps: [
-          { at: s(2, 4), k: 'read', path: 'core.md' }, { at: s(2, 9), k: 'react', n: 2 },
+          { at: s(2, 4), k: 'read', path: 'core.md' }, { at: s(2, 9), k: 'react' },
           { at: s(2, 15), k: 'recall', q: '演示', ids: ['m1'] },
           { at: s(2, 60), k: 'search', q: '演示 搜索词', out: '演示：搜索结果第一条\n演示：搜索结果第二条' },
           { at: s(2, 120), k: 'web', url: 'https://example.com', title: '演示：一篇文章的标题', out: '演示：网页正文的开头……' },
           { at: s(2, 300), k: 'assoc', ids: ['m2'], text: '演示：这让你想起……' },
           { at: s(2, 600), k: 'cmd', cmd: 'python3 -c "print(1+1)"', out: '2' },
           { at: s(2, 900), k: 'edit', path: 'topics/演示.md', add: 2, del: 1, diff: '@@ -1,2 +1,3 @@\n # 演示\n-演示：旧的一行\n+演示：新的一行\n+演示：多写的一行' },
-          { at: s(2, 1000), k: 'private', op: '写' },
+          { at: s(2, 1000), k: 'private', op: '写', n: 1 }, { at: s(2, 1100), k: 'notice', text: '演示：（他来了新留言，醒来以后 1 条。）' },
           { at: s(2, 1200), k: 'msg', text: demoMessages().find((m) => m.who === OWNER).body },
           { at: s(2, 1490), k: 'say', text: '演示：它这次最后说的一段话。' }] }],
     h: [{ at: t(20), k: '问题', text: '演示：GitHub 连不上' }, { at: t(19.5), k: '恢复', text: '演示：GitHub 连上了' },
@@ -1127,7 +1135,7 @@ function demoLog() {
   return {
     over: { born: w3, wakes: 3, stamina: { five_hour: { left: 92, back: t(-3) }, seven_day: { left: 98, back: t(-100) } },
             backup: t(2), disk_gb: 58, token_expires: new Date(Date.now() + 365 * 86400e3).toISOString() },
-    months: [month],
+    days: [day],
     mem: [
       { id: 'm3', level: 'raw', kind: 'impression', weight: 3, recalls: 0, keys: ['演示', '文章', '笔记'], text: '演示：这里是潜意识写下的印象。', made: s(2, 1600),
         history: [{ at: s(2, 1600), ev: '记下', wake: id(w1) }] },
