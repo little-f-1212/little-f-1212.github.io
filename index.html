@@ -146,6 +146,7 @@
   .pbody pre { white-space: pre-wrap; background: rgba(127,127,127,.13); padding: 6px 8px; border-radius: 8px; font-size: 13px; }
   .pbody img { max-width: 100%; }
   .more { border: none; background: none; color: var(--accent); font-size: 13px; padding: 4px 0; }
+  #moreNotes { display: block; margin: 6px auto 18px; font-size: 14px; }
   .pacts { display: flex; gap: 18px; margin-top: 6px; }
   .pacts button { border: none; background: none; color: var(--muted); font-size: 13px; padding: 4px 0; display: flex; align-items: center; gap: 4px; }
   .pacts button.liked { color: var(--danger); }
@@ -184,7 +185,7 @@ let target = CHAT, targetTitle = '';
 let msgs = [];                                     // 从 GitHub 读到的消息
 let outbox = JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败），刷新也不丢
 let status = {}, profile = JSON.parse(localStorage.getItem('profile') || '{}'), likes = {};
-let lastSig = '';
+let shown = [], shownDay = '';                      // 画出来的每条消息的签名、最后一条的日期：后面只多了新消息就只往后追加
 
 // ---------- 工具 ----------
 function toast(text) {
@@ -229,25 +230,30 @@ const gql = (query, variables) => gh('/graphql', { method: 'POST', body: JSON.st
   .then((d) => { if (d.errors) throw new Error(d.errors[0].message); return d.data; });
 
 const EYES = 'reactions(content: EYES, first: 20) { nodes { user { login } } }';
-// 取最近有动静的 50 个 Issue；按创建时间取的话，话题多了 #1 聊天会掉出去
-const TIMELINE = `query { repository(owner: "${OWNER}", name: "${REPO}") {
-  issues(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
+// 取最近有动静的 n 个 Issue、每个最后 m 条（按创建时间取的话，话题多了 #1 聊天会掉出去）
+const ISSUES = (n, m) => `query { repository(owner: "${OWNER}", name: "${REPO}") {
+  issues(last: ${n}, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
     id number title body createdAt author { login } ${EYES}
-    comments(last: 100) { nodes { id body createdAt author { login } ${EYES} } } } } } }`;
+    comments(last: ${m}) { nodes { id body createdAt author { login } ${EYES} } } } } } }`;
+// 整份（打开页面、切回来时）一次约 51 点额度；每分钟那次只取最近的，约 2 点，合进已有的。GitHub 每小时上限 5000 点
+const TIMELINE = ISSUES(50, 100), RECENT = ISSUES(5, 20);
 
 const toMsg = (x, is) => ({ id: x.id, issue: is.number, title: is.title, body: x.body, at: x.createdAt, who: x.author?.login,
   eyes: x.reactions.nodes.map((n) => n.user && n.user.login) });
-async function loadMessages() {
+async function loadMessages(full) {
   const out = DEMO ? demoMessages() : [];
   if (!DEMO) {
-    const d = await gql(TIMELINE);
+    const d = await gql(full ? TIMELINE : RECENT);
     for (const is of d.repository.issues.nodes) {
       if (NOT_CHAT.includes(is.number)) continue;
       if (is.body && is.body.trim()) out.push(toMsg(is, is));
       for (const c of is.comments.nodes) out.push(toMsg(c, is));
     }
   }
-  return withOlder(out);
+  if (full) return withOlder(out);
+  const byId = new Map(msgs.map((m) => [m.id, m]));          // 只取了最近的：合进已有的，不整份换
+  for (const m of out) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
 }
 // 平时每个话题只取最近 100 条；搜过一次以后，更早的也合进来一起显示
 function withOlder(list) {
@@ -428,13 +434,14 @@ function bubble(m) {
 function draw(force) {
   const list = $('list'); if (!list) return;
   const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
-  const sig = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '')).join();
-  if (sig === lastSig && !force) return;
-  lastSig = sig;
+  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || ''));
+  const same = !force && shown.length <= keys.length && shown.every((k, i) => k === keys[i]);   // 已画的一条没变
+  if (same && shown.length === keys.length) return;
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
-  if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; return; }
-  let html = '', day = '';
-  for (const m of all) {
+  if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = []; return; }
+  const append = same && shown.length > 0;
+  let html = '', day = append ? shownDay : '';
+  for (const m of append ? all.slice(shown.length) : all) {
     if (dayOf(m.at) !== day) { day = dayOf(m.at); html += `<div class="day">${day}（UTC）</div>`; }
     const mine = m.who === ME;
     let meta = utc(m.at) + (mine && m.eyes.includes(OWNER) ? ' · 👀' : '');
@@ -444,7 +451,8 @@ function draw(force) {
     const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
     html += `<div class="msg ${mine ? 'me' : 'it'} ${m.status || ''}" ${attrs}>${tag}${bubble(m)}<div class="meta">${meta}</div></div>`;
   }
-  list.innerHTML = html;
+  if (append) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;   // 别的变了（👀、发送状态）才整页重画
+  shown = keys; shownDay = day;
   if (near || force) list.scrollTop = list.scrollHeight;
   loadPhotos(list);
 }
@@ -452,7 +460,7 @@ function draw(force) {
 // 聊天图片在私有仓库里：用令牌取回来，转成本页能显示的地址（同一张只取一次）
 const photoCache = {};
 function loadPhotos(root) {
-  root.querySelectorAll('img.photo[data-src]').forEach(async (img) => {
+  root.querySelectorAll('img.photo[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰
     const url = img.dataset.src;
     try {
       photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
@@ -465,12 +473,12 @@ function loadPhotos(root) {
 }
 function keepBottom() { requestAnimationFrame(() => { const l = $('list'); if (l) l.scrollTop = l.scrollHeight; }); }
 
-async function refresh(first) {
+async function refresh(first, full = first) {
   if (!token && !DEMO) return showLogin();
   loadStatus();
   if (first) loadProfile();
   try {
-    msgs = await loadMessages();
+    msgs = await loadMessages(full);
     // 上次没确认的（比如发送中途关了页面）：GitHub 上已经有了就去掉，没有就算失败
     outbox = outbox.filter((o) => !msgs.some((m) => m.who === ME && m.body === o.body && m.issue === o.issue && m.at >= new Date(Date.parse(o.at) - 120e3).toISOString()));
     for (const o of outbox) if (o.status === 'sending' && !o.live) o.status = 'failed';
@@ -545,7 +553,12 @@ async function deliver(o) {
 }
 
 // ---------- 它的主页 ----------
-let notes = null;                                   // [{path, text, at}]
+let notes = null;                                   // [{path, oid, at}]，正文在 noteText
+// 动态先只取文件列表（名字 + 版本号）；最后修改时间按版本号存手机，没变的不再查；正文按版本号缓存，一次加载 10 篇
+const NOTE_PAGE = 10;
+let noteMeta = JSON.parse(localStorage.getItem('noteMeta') || '{}');   // {路径: {oid, at}}
+const noteText = {};                                                  // {版本号: 正文}，这次打开页面的内存里
+let notesShown = NOTE_PAGE;
 function openProfile() {
   const p = $('profile');
   p.innerHTML = `<header><button class="back" id="back">‹ 聊天</button></header>
@@ -581,6 +594,8 @@ function drawProfileCard() {
 async function loadNotes() {
   try {
     const [n, l] = await Promise.all([fetchNotes(), fetchLikes()]);
+    notesShown = NOTE_PAGE;
+    await fetchTexts(n.slice(0, notesShown));
     notes = n; likes = l;
   } catch (e) { if (!notes) { $('posts').innerHTML = `<div class="none">没加载出来：${esc(e.message.slice(0, 60))}</div>`; return; } }
   drawPosts();
@@ -588,22 +603,41 @@ async function loadNotes() {
 
 async function fetchNotes() {
   if (DEMO) return demoNotes();
-  const tree = (dir) => `${dir}: object(expression: "HEAD:${dir}") { ... on Tree { entries { name type object { ... on Blob { text isBinary } } } } }`;
+  const tree = (dir) => `${dir}: object(expression: "HEAD:${dir}") { ... on Tree { entries { name type oid object { ... on Blob { isBinary } } } } }`;
   const d = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { ${NOTE_DIRS.map(tree).join(' ')} } }`);
   const files = [];
   for (const dir of NOTE_DIRS) {
     for (const e of d.repository[dir]?.entries || []) {
       if (e.type !== 'blob' || e.name.startsWith('.') || !e.object || e.object.isBinary) continue;
-      files.push({ path: `${dir}/${e.name}`, text: e.object.text || '' });
+      files.push({ path: `${dir}/${e.name}`, oid: e.oid });
     }
   }
-  if (!files.length) return [];
-  // 每篇最后一次修改的时间（新的在上面）：一次查询，每篇一个别名
-  const hist = files.map((f, i) => `f${i}: history(first: 1, path: ${JSON.stringify(f.path)}) { nodes { committedDate } }`).join(' ');
-  const h = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { defaultBranchRef { target { ... on Commit { ${hist} } } } } }`);
-  const t = h.repository.defaultBranchRef.target;
-  files.forEach((f, i) => (f.at = t[`f${i}`].nodes[0]?.committedDate || ''));
+  // 新的、改过的才查最后修改时间：每篇一个别名，一次最多 50 篇
+  const stale = files.filter((f) => noteMeta[f.path]?.oid !== f.oid);
+  for (let i = 0; i < stale.length; i += 50) {
+    const part = stale.slice(i, i + 50);
+    const hist = part.map((f, k) => `f${k}: history(first: 1, path: ${JSON.stringify(f.path)}) { nodes { committedDate } }`).join(' ');
+    const t = (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { defaultBranchRef { target { ... on Commit { ${hist} } } } } }`))
+      .repository.defaultBranchRef.target;
+    part.forEach((f, k) => (noteMeta[f.path] = { oid: f.oid, at: t[`f${k}`].nodes[0]?.committedDate || '' }));
+  }
+  const keep = {};                                   // 删掉的文件不留
+  for (const f of files) { keep[f.path] = noteMeta[f.path]; f.at = keep[f.path].at; }
+  noteMeta = keep; localStorage.setItem('noteMeta', JSON.stringify(keep));
   return files.sort((a, b) => b.at.localeCompare(a.at));
+}
+// 要显示的几篇里还没取过正文的，一次查询取回
+async function fetchTexts(list) {
+  const need = list.filter((f) => !(f.oid in noteText));
+  if (!need.length) return;
+  const q = need.map((f, k) => `t${k}: object(oid: "${f.oid}") { ... on Blob { text } }`).join(' ');
+  const r = (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { ${q} } }`)).repository;
+  need.forEach((f, k) => (noteText[f.oid] = r[`t${k}`]?.text || ''));
+}
+async function moreNotes() {
+  notesShown += NOTE_PAGE;
+  try { await fetchTexts(notes.slice(0, notesShown)); } catch (e) { notesShown -= NOTE_PAGE; toast('没加载出来：' + e.message.slice(0, 60)); }
+  drawPosts();
 }
 async function fetchLikes() {
   if (DEMO) return likes;
@@ -613,10 +647,12 @@ async function fetchLikes() {
 function drawPosts() {
   const box = $('posts'); if (!box) return;
   if (!notes.length) { box.innerHTML = '<div class="none">还没有动态</div>'; return; }
-  box.innerHTML = notes.map((n, i) => `<div class="post" data-i="${i}">
+  box.innerHTML = notes.slice(0, notesShown).map((n, i) => `<div class="post" data-i="${i}">
     <div class="ph"><b>${esc(n.path)}</b><span>${n.at ? utc(n.at, true) : ''}</span></div>
-    <div class="pbody fold">${render(n.text)}</div><button class="more" style="display:none">展开</button>
-    <div class="pacts"><button class="like ${likes[n.path] ? 'liked' : ''}">${likes[n.path] ? '♥ 已赞' : '♡ 赞'}</button><button class="talk">💬 聊聊</button></div></div>`).join('');
+    <div class="pbody fold">${render(noteText[n.oid])}</div><button class="more" style="display:none">展开</button>
+    <div class="pacts"><button class="like ${likes[n.path] ? 'liked' : ''}">${likes[n.path] ? '♥ 已赞' : '♡ 赞'}</button><button class="talk">💬 聊聊</button></div></div>`).join('')
+    + (notes.length > notesShown ? `<button class="more" id="moreNotes">再看 ${Math.min(NOTE_PAGE, notes.length - notesShown)} 篇（共 ${notes.length} 篇）</button>` : '');
+  if ($('moreNotes')) $('moreNotes').onclick = moreNotes;
   box.querySelectorAll('.post').forEach((el) => {              // 超过约 8 行才折叠
     const b = el.querySelector('.pbody'), more = el.querySelector('.more');
     if (b.scrollHeight > b.clientHeight + 4) more.style.display = 'block'; else b.classList.remove('fold');
@@ -761,7 +797,7 @@ window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0,
 
 // 打开着的时候每分钟刷新一次；切回来时马上刷新
 setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh(); }, 60 * 1000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) refresh(false, true); });   // 切回来整份对一次
 
 // ---------- 假数据（#demo）----------
 const demo = [];
@@ -782,7 +818,8 @@ function demoNotes() {
   return [
     { path: 'diary/演示.md', at: t(2), text: '演示：一篇短笔记。' },
     { path: 'topics/演示.md', at: t(20), text: '# 演示\n\n' + '演示：一篇长笔记，用来看折叠。'.repeat(8) },
-  ];
+    ...Array.from({ length: 12 }, (_, i) => ({ path: `diary/演示-${i + 1}.md`, at: t(30 + i), text: `演示：第 ${i + 1} 篇。` })),
+  ].map((n, i) => { noteText['demo' + i] = n.text; return { path: n.path, at: n.at, oid: 'demo' + i }; });
 }
 
 if (DEMO || token) showChat(); else showLogin();
