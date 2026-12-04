@@ -538,7 +538,8 @@ async function deliver(o) {
     if (o.img && !o.uploaded) {                    // 先把图传到图片仓库，再发一条带图的消息
       const d = new Date(o.at), path = `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${o.lid.slice(-4)}.jpg`;
       if (DEMO) await new Promise((r) => setTimeout(r, 400));
-      else await gh(`/repos/${IMG_REPO}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: '图片', content: o.img.split(',')[1] }) });
+      else await gh(`/repos/${IMG_REPO}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: '图片', content: o.img.split(',')[1] }) })
+        .catch((e) => { if (!e.message.startsWith('422')) throw e; });   // 422 = 这个位置已经有图：上次其实传上了、只是没收到回应
       photoCache[IMG_URL + path] = Promise.resolve(o.img);
       o.body = `![图片](${IMG_URL}${path})`; o.uploaded = true; saveOutbox();
     }
