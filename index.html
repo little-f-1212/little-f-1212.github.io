@@ -33,6 +33,12 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
   body { color: var(--text); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
   button { font: inherit; color: inherit; }
+  /* 细滚动条（电脑浏览器）：两边各固定留 4px，内容变长出现滚动条时左右不会变窄。手机上滚动条本来就浮在上面 */
+  main, .hits, .pscroll { scrollbar-gutter: stable both-edges; }
+  main::-webkit-scrollbar, .hits::-webkit-scrollbar, .pscroll::-webkit-scrollbar { width: 4px; }
+  main::-webkit-scrollbar-track, .hits::-webkit-scrollbar-track, .pscroll::-webkit-scrollbar-track { background: transparent; }
+  main::-webkit-scrollbar-thumb, .hits::-webkit-scrollbar-thumb, .pscroll::-webkit-scrollbar-thumb { background: rgba(127,127,127,.35); border-radius: 2px; }
+  @supports not selector(::-webkit-scrollbar) { main, .hits, .pscroll { scrollbar-width: thin; scrollbar-color: rgba(127,127,127,.35) transparent; } }
   /* 整个页面跟着"可见区域"走：键盘弹出时只缩聊天区，顶栏不会被推出屏幕 */
   #app { position: fixed; left: 0; right: 0; top: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 
