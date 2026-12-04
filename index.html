@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<!-- 聊天页（2026-12-04 Claude 写，同日改版）：消息存在 room-1204/home 的 Issues 里；令牌只存在打开它的这台手机里。
+     改版：顶栏固定（键盘弹出只缩聊天区）、发送先显示、Ripple 表情包、输入框比聊天区白一点、点顶栏进它的主页
+     （备注只存本机、名字和签名读它的 GitHub 资料、笔记当动态，长的折叠，可以赞和"聊聊"）。
+     再改：输入框空时右边是发图、有字才出发送键，回车就是发送；图片缩到 1600 像素存进私有仓库 room-1204/chat-images。 -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Ripple">
+<meta name="theme-color" content="#f5f2ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Ripple</title>
+<style>
+  :root {
+    --bg: #f5f2ec; --bar: rgba(250, 248, 244, .94); --field: #ffffff; --line: #e4ded3;
+    --text: #1f1d1a; --muted: #8c877e; --it: #ffffff; --me: #c96442; --me-text: #ffffff;
+    --accent: #c96442; --tag: #ebe5da; --danger: #d93b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1a18; --bar: rgba(36, 34, 31, .94); --field: #2d2b28; --line: #3a3733;
+      --text: #f2efe9; --muted: #9b968d; --it: #2a2825; --me: #c96442; --me-text: #ffffff;
+      --accent: #e08a68; --tag: #34312d;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); }
+  body { color: var(--text); font: 16px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+  button { font: inherit; color: inherit; }
+  /* 整个页面跟着"可见区域"走：键盘弹出时只缩聊天区，顶栏不会被推出屏幕 */
+  #app { position: fixed; left: 0; right: 0; top: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* 顶栏 */
+  header {
+    flex-shrink: 0; display: flex; align-items: center; gap: 10px;
+    padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
+    background: var(--bar); border-bottom: 1px solid var(--line);
+    -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px);
+  }
+  .who { display: flex; align-items: center; gap: 10px; border: none; background: none; padding: 0; text-align: left; min-width: 0; }
+  .ava { width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0; background: #f3eadc; object-fit: cover; }
+  .ava.big { width: 92px; height: 92px; }
+  .who .name { font-weight: 600; font-size: 16px; line-height: 1.2; }
+  .who .state { color: var(--muted); font-size: 12px; line-height: 1.3; }
+  .state .on { color: #2fa84f; }
+  .who > div { min-width: 0; }
+  .who .state { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bad { color: var(--danger); }
+  .find { margin-left: auto; color: var(--muted); }
+  .find svg { width: 22px; height: 22px; }
+
+  /* 搜聊天记录：盖在顶栏上，结果往下拉 */
+  .search { position: absolute; left: 0; right: 0; top: 0; z-index: 5; display: none; flex-direction: column; max-height: 100%; }
+  .search.open { display: flex; }
+  .search .bar { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top) + 8px) 14px 8px;
+    background: var(--bar); border-bottom: 1px solid var(--line); -webkit-backdrop-filter: saturate(1.6) blur(16px); backdrop-filter: saturate(1.6) blur(16px); }
+  .search input { flex: 1; min-width: 0; height: 38px; padding: 0 14px; border-radius: 19px; border: 1px solid var(--line); background: var(--field);
+    color: var(--text); font: inherit; font-size: 16px; outline: none; }
+  .search .bar button { border: none; background: none; color: var(--accent); font-size: 16px; padding: 4px 0 4px 4px; }
+  .hits { flex: 0 1 auto; min-height: 0; overflow-y: auto; background: var(--bg); box-shadow: 0 8px 18px rgba(0,0,0,.12); overscroll-behavior: contain; }
+  .hits:empty { display: none; }
+  .hits button { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--line); background: none; color: var(--text); padding: 9px 16px; font: inherit; }
+  .hits .when { color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+  .hits .txt { font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .hits .note { color: var(--muted); font-size: 13px; padding: 10px 16px; }
+  .hits mark { background: rgba(201,100,66,.28); color: inherit; border-radius: 3px; }
+  .msg.hit .bubble, .msg.hit .sticker, .msg.hit .photo { animation: hit 2s ease-out; }
+  @keyframes hit { 0%, 40% { box-shadow: 0 0 0 4px rgba(201,100,66,.55); } 100% { box-shadow: 0 0 0 4px rgba(201,100,66,0); } }
+
+  /* 聊天区 */
+  main { flex: 1; overflow-y: auto; padding: 10px 12px 6px; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .day { text-align: center; color: var(--muted); font-size: 12px; margin: 14px 0 6px; }
+  .msg { display: flex; flex-direction: column; margin: 4px 0; max-width: 80%; }
+  .msg.it { align-items: flex-start; }
+  .msg.me { align-items: flex-end; margin-left: auto; }
+  .bubble { padding: 8px 12px; border-radius: 18px; word-break: break-word; overflow-wrap: anywhere; }
+  .it .bubble { background: var(--it); border: 1px solid var(--line); border-bottom-left-radius: 6px; }
+  .me .bubble { background: var(--me); color: var(--me-text); border-bottom-right-radius: 6px; }
+  .me .bubble a { color: var(--me-text); }
+  .bubble a { color: var(--accent); }
+  .bubble img { max-width: 100%; border-radius: 8px; }
+  .bubble pre { white-space: pre-wrap; background: rgba(127,127,127,.13); padding: 6px 8px; border-radius: 8px; margin: 6px 0; font-size: 13px; }
+  .bubble code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  .sticker { width: 116px; height: 116px; image-rendering: pixelated; display: block; }
+  .photo { display: block; max-width: 220px; max-height: 300px; min-width: 90px; min-height: 90px; border-radius: 14px; background: var(--tag); object-fit: cover; }
+  .bubble .photo { margin: 4px 0; }
+  .meta { color: var(--muted); font-size: 11px; margin: 2px 6px 0; }
+  .meta .fail { color: var(--danger); font-weight: 600; }
+  .msg.sending .bubble, .msg.sending .sticker, .msg.sending .photo { opacity: .65; }
+  .tag { display: inline-block; background: var(--tag); color: var(--muted); font-size: 11px; padding: 1px 7px; border-radius: 6px; margin-bottom: 3px; }
+  .empty { color: var(--muted); text-align: center; margin-top: 30vh; }
+
+  /* 输入栏 */
+  /* 底部留白（给 iPhone 底部横条）随键盘高度连续变：键盘盖住多少就少留多少，不再一下子开关，收键盘时不会往上跳 */
+  footer { flex-shrink: 0; background: var(--bar); border-top: 1px solid var(--line); padding: 7px 10px var(--padb, calc(env(safe-area-inset-bottom) + 15px)); }
+  #safe { position: fixed; padding-bottom: env(safe-area-inset-bottom); visibility: hidden; pointer-events: none; }
+  .target { font-size: 12px; color: var(--muted); padding: 0 6px 6px; display: none; }
+  .target button { border: none; background: none; color: var(--accent); font-size: 12px; padding: 0 4px; }
+  .row { display: flex; gap: 8px; align-items: flex-end; }
+  .icon-btn { width: 36px; height: 36px; border: none; background: none; padding: 0; flex-shrink: 0; display: grid; place-items: center; }
+  .icon-btn img { width: 30px; height: 30px; image-rendering: pixelated; }
+  .box {
+    flex: 1; resize: none; min-height: 36px; max-height: 30vh; padding: 6px 14px; border-radius: 18px; display: block;
+    background: var(--field); border: 1px solid var(--line); outline: none; font: inherit; line-height: 22px; color: var(--text);
+  }
+  .box::placeholder { color: var(--muted); }
+  .send { width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--accent); color: #fff; flex-shrink: 0; display: grid; place-items: center; padding: 0; transition: opacity .15s; }
+  .send[hidden], .icon-btn[hidden] { display: none; }
+  .pic svg { width: 26px; height: 26px; color: var(--muted); }
+  .send svg { width: 18px; height: 18px; }
+  .stickers { display: none; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 10px 2px 2px; align-content: start; overflow-y: auto; }
+  .stickers.open { display: grid; }
+  .stickers button { border: none; background: none; padding: 4px; border-radius: 12px; display: flex; flex-direction: column; align-items: center; font-size: 11px; color: var(--muted); }
+  .stickers button:active { background: var(--tag); }
+  .stickers img { width: 52px; height: 52px; image-rendering: pixelated; }
+
+  /* 主页 */
+  #profile {
+    position: absolute; inset: 0; background: var(--bg); display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform .25s ease; z-index: 5;
+  }
+  #profile.open { transform: none; }
+  #profile header { gap: 4px; }
+  .back { border: none; background: none; color: var(--accent); font-size: 17px; padding: 4px 8px 4px 0; }
+  .pscroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: calc(env(safe-area-inset-bottom) + 20px); }
+  .card { display: flex; flex-direction: column; align-items: center; padding: 22px 20px 14px; text-align: center; gap: 4px; }
+  .card .pname { font-size: 20px; font-weight: 600; margin-top: 8px; }
+  .card .sub { color: var(--muted); font-size: 13px; }
+  .card .bio { margin-top: 6px; font-size: 14px; white-space: pre-wrap; }
+  .remark { margin-top: 8px; border: 1px solid var(--line); background: var(--field); border-radius: 14px; padding: 4px 12px; font-size: 13px; color: var(--muted); }
+  .remark-edit { display: flex; gap: 6px; margin-top: 8px; }
+  .remark-edit input { border: 1px solid var(--line); background: var(--field); color: var(--text); border-radius: 12px; padding: 6px 10px; font: inherit; font-size: 14px; width: 160px; }
+  .remark-edit button { border: none; background: var(--accent); color: #fff; border-radius: 12px; padding: 6px 12px; font-size: 14px; }
+  .sec { color: var(--muted); font-size: 13px; padding: 14px 16px 6px; border-top: 1px solid var(--line); }
+  .post { background: var(--it); border: 1px solid var(--line); border-radius: 16px; margin: 8px 12px; padding: 12px 14px 8px; }
+  .post .ph { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .post .ph b { color: var(--text); font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+  .pbody { font-size: 15px; word-break: break-word; overflow-wrap: anywhere; }
+  .pbody.fold { max-height: 12em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+  .pbody pre { white-space: pre-wrap; background: rgba(127,127,127,.13); padding: 6px 8px; border-radius: 8px; font-size: 13px; }
+  .pbody img { max-width: 100%; }
+  .more { border: none; background: none; color: var(--accent); font-size: 13px; padding: 4px 0; }
+  .pacts { display: flex; gap: 18px; margin-top: 6px; }
+  .pacts button { border: none; background: none; color: var(--muted); font-size: 13px; padding: 4px 0; display: flex; align-items: center; gap: 4px; }
+  .pacts button.liked { color: var(--danger); }
+  .none { color: var(--muted); text-align: center; font-size: 14px; padding: 24px; }
+
+  .login { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 12px; }
+  .login p { color: var(--muted); font-size: 14px; margin: 0; }
+  .login input { border: 1px solid var(--line); border-radius: 12px; padding: 12px; font: inherit; background: var(--field); color: var(--text); }
+  .login button { border: none; border-radius: 12px; background: var(--accent); color: #fff; padding: 12px; }
+  .toast {
+    position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 64px); transform: translateX(-50%);
+    background: rgba(0,0,0,.78); color: #fff; padding: 8px 14px; border-radius: 10px; font-size: 14px;
+    display: none; max-width: 86vw; z-index: 9;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+<div id="safe"></div>
+
+<script>
+// Issue #1 聊天；#2 他上次打开聊天页的时间（本页写）；#3 它醒着还是睡着（房子写，JSON）；#4 他赞过的笔记（本页写，JSON {路径: 时间}）
+const OWNER = 'room-1204', REPO = 'home', CHAT = 1, ONLINE = 2, STATUS = 3, LIKES = 4, ME = 'little-f-1212';
+const NOT_CHAT = [ONLINE, STATUS, LIKES];
+const API = 'https://api.github.com';
+const SITE = 'https://little-f-1212.github.io/';   // 本页放在小号自己的站点：它的仓库归它，不放他的东西
+const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 聊天里的图片（私有，它也看得到）
+const NOTE_DIRS = ['diary', 'topics'];             // 主页"动态"里放的笔记；private/、core.md 这些不放
+const STICKERS = [['hi', '你好'], ['happy', '开心'], ['haha', '哈哈'], ['love', '爱你'], ['shy', '害羞'],
+                  ['what', '疑问'], ['wow', '惊讶'], ['sad', '难过'], ['night', '晚安']];
+const DEMO = location.hash === '#demo';             // 只用假数据看样子，不联网
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem('token') || '';
+let target = CHAT, targetTitle = '';
+let msgs = [];                                     // 从 GitHub 读到的消息
+let outbox = JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败），刷新也不丢
+let status = {}, profile = JSON.parse(localStorage.getItem('profile') || '{}'), likes = {};
+let lastSig = '';
+
+// ---------- 工具 ----------
+function toast(text) {
+  const t = $('toast'); t.textContent = text; t.style.display = 'block';
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.style.display = 'none'), 3000);
+}
+const pad = (n) => String(n).padStart(2, '0');
+const utc = (iso, withDay) => {                   // 时间一律 UTC
+  const d = new Date(iso);
+  return (withDay ? `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ` : '') + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+};
+const dayOf = (iso) => new Date(iso).toISOString().slice(0, 10);
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function render(md) {                             // 够用就行的 Markdown：代码块、行内代码、图片、链接、粗体、标题、换行
+  const blocks = [];
+  let s = esc(md || '').replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, src) => src.startsWith(IMG_URL)
+         ? `<img class="photo" alt="${alt}" data-src="${src}">` : `<img alt="${alt}" src="${src}">`)
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+       .replace(/(^|[\s(（])(https?:\/\/[^\s<)）]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+       .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+       .replace(/^#{1,6} +(.+)$/gm, '<b>$1</b>')
+       .replace(/\n/g, '<br>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
+}
+const STICKER_RE = /^!\[([^\]]*)\]\((https:\/\/little-f-1212\.github\.io\/stickers\/[a-z]+\.png)\)$/;
+const stickerMd = (name, label) => `![${label}](${SITE}stickers/${name}.png)`;
+const displayName = () => localStorage.getItem('remark') || profile.name || OWNER;
+
+// ---------- GitHub ----------
+async function gh(path, opts = {}) {
+  const r = await fetch(API + path, {
+    ...opts,
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', ...(opts.headers || {}) },
+  });
+  if (r.status === 401) { localStorage.removeItem('token'); token = ''; showLogin('令牌失效了，重新粘贴一次'); throw new Error('401'); }
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.status === 204 ? null : r.json();
+}
+const gql = (query, variables) => gh('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) })
+  .then((d) => { if (d.errors) throw new Error(d.errors[0].message); return d.data; });
+
+const EYES = 'reactions(content: EYES, first: 20) { nodes { user { login } } }';
+// 取最近有动静的 50 个 Issue；按创建时间取的话，话题多了 #1 聊天会掉出去
+const TIMELINE = `query { repository(owner: "${OWNER}", name: "${REPO}") {
+  issues(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
+    id number title body createdAt author { login } ${EYES}
+    comments(last: 100) { nodes { id body createdAt author { login } ${EYES} } } } } } }`;
+
+const toMsg = (x, is) => ({ id: x.id, issue: is.number, title: is.title, body: x.body, at: x.createdAt, who: x.author?.login,
+  eyes: x.reactions.nodes.map((n) => n.user && n.user.login) });
+async function loadMessages() {
+  const out = DEMO ? demoMessages() : [];
+  if (!DEMO) {
+    const d = await gql(TIMELINE);
+    for (const is of d.repository.issues.nodes) {
+      if (NOT_CHAT.includes(is.number)) continue;
+      if (is.body && is.body.trim()) out.push(toMsg(is, is));
+      for (const c of is.comments.nodes) out.push(toMsg(c, is));
+    }
+  }
+  return withOlder(out);
+}
+// 平时每个话题只取最近 100 条；搜过一次以后，更早的也合进来一起显示
+function withOlder(list) {
+  if (older) { const have = new Set(list.map((m) => m.id)); for (const m of older) if (!have.has(m.id)) list.push(m); }
+  return list.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+// 我看到了它的消息：替我点 👀
+async function markRead() {
+  if (DEMO) return;
+  for (const m of msgs.filter((m) => m.who !== ME && !m.eyes.includes(ME))) {
+    await gql('mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { clientMutationId } }', { id: m.id });
+    m.eyes.push(ME);
+  }
+}
+
+// 记下"他上次打开聊天页的时间"，5 分钟最多写一次
+async function ping() {
+  if (DEMO) return;
+  const last = +localStorage.getItem('pinged') || 0;
+  if (Date.now() - last < 5 * 60 * 1000) return;
+  localStorage.setItem('pinged', Date.now());
+  await gh(`/repos/${OWNER}/${REPO}/issues/${ONLINE}`, { method: 'PATCH', body: JSON.stringify({ body: new Date().toISOString() }) });
+}
+
+// 它醒着还是睡着：Issue #3 的正文，房子每次醒来和睡着时更新
+async function loadStatus() {
+  try {
+    status = DEMO ? { state: 'asleep', since: new Date().toISOString(), next: new Date(Date.now() + 3 * 3600e3).toISOString() }
+                  : JSON.parse((await gh(`/repos/${OWNER}/${REPO}/issues/${STATUS}`)).body);
+  } catch { status = {}; }
+  drawHeader();
+}
+// 房子出的问题：房子自己写进 #3 的，加上它报不了的（服务器停了、写不进 GitHub）——该醒没醒、醒着太久
+function trouble() {
+  const t = [...(status.problems || [])];
+  const late = (iso, min) => iso && Date.now() - Date.parse(iso) > min * 60e3;
+  if (status.state === 'asleep' && late(status.next, 15)) t.push(`该醒没醒（预计 ${utc(status.next, true)}）`);
+  if (status.state === 'awake' && late(status.since, 4 * 60 + 15)) t.push('醒了 4 小时还没睡，房子可能卡住了');
+  return t;
+}
+const stateText = (all) => {
+  const t = trouble();
+  const bad = !t.length ? '' : all ? t.map((x) => `<div class="bad">${esc(x)}</div>`).join('')
+    : ` · <span class="bad">${esc(t[0])}${t.length > 1 ? ` 等 ${t.length} 条` : ''}</span>`;
+  return (status.state === 'awake' ? `<span class="on">醒着</span> · ${utc(status.since)} 起`
+    : status.state === 'asleep' ? `睡着${status.next ? ` · 预计 ${utc(status.next, true)} 醒` : ''}` : '还没醒过') + bad;
+};
+const avatarSrc = () => status.state === 'awake' || status.state === 'never' || !status.state ? 'avatar.png' : 'avatar-sleep.png';
+
+// 它的 GitHub 资料：名字、签名。它想改，改自己的 GitHub 资料就行
+async function loadProfile() {
+  try {
+    const u = DEMO ? { name: 'Ripple', bio: '' } : await gh(`/users/${OWNER}`);
+    profile = { name: u.name || '', bio: u.bio || '' };
+    localStorage.setItem('profile', JSON.stringify(profile));
+  } catch {}
+  drawHeader();
+}
+
+// ---------- 界面：骨架 ----------
+function showLogin(note) {
+  $('app').innerHTML = `<div class="login">
+    <b>第一次打开</b>
+    <p>${note || '粘贴你小号（little-f-1212）的 GitHub 令牌。它只存在这台手机里，不会上传到任何地方。'}</p>
+    <input id="tok" type="password" placeholder="ghp_…" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="save">保存</button></div>`;
+  $('save').onclick = () => {
+    const v = $('tok').value.trim();
+    if (!v) return;
+    token = v; localStorage.setItem('token', v); showChat();
+  };
+}
+
+function showChat() {
+  $('app').innerHTML = `
+    <header><button class="who" id="who"><img class="ava" id="ava" src="${avatarSrc()}" alt="">
+      <div><div class="name" id="name"></div><div class="state" id="state">…</div></div></button>
+      <button class="icon-btn find" id="find" aria-label="搜聊天记录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button></header>
+    <div class="search" id="search"><div class="bar"><input id="q" type="search" placeholder="搜聊天记录" enterkeyhint="search" autocomplete="off"><button id="qx">取消</button></div><div class="hits" id="hits"></div></div>
+    <main id="list"><div class="empty">加载中…</div></main>
+    <footer>
+      <div class="target" id="target"></div>
+      <div class="row">
+        <button class="icon-btn" id="stk" aria-label="表情"><img src="stickers/happy.png" alt=""></button>
+        <textarea class="box" id="box" rows="1" placeholder="说点什么" enterkeyhint="send"></textarea>
+        <button class="icon-btn pic" id="pic" aria-label="发图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg></button>
+        <input type="file" id="file" accept="image/*" hidden>
+        <button class="send" id="send" hidden aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      </div>
+      <div class="stickers" id="panel">${STICKERS.map(([n, l]) => `<button data-n="${n}" data-l="${l}"><img src="stickers/${n}.png" alt="">${l}</button>`).join('')}</div>
+    </footer>
+    <section id="profile"></section>`;
+  const box = $('box');
+  box.oninput = syncBox;
+  box.onfocus = () => { if ($('panel').classList.contains('open')) closing = true; follow(); };   // 表情栏等键盘盖住了再收
+  box.onblur = () => follow();
+  box.onkeydown = (e) => {                                     // 回车就是发送（拼音还没选字时的回车不算）
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
+  };
+  // 自己接管点输入框：focus 时不让 iOS 把整页往上推（顶栏先上去再跳回来就是它推的）
+  box.addEventListener('touchend', (e) => {
+    if (document.activeElement === box) return;
+    e.preventDefault(); focusBox();
+  });
+  $('send').onclick = () => { submit(); focusBox(); };
+  $('send').onpointerdown = (e) => e.preventDefault();        // 点发送不让输入框失焦，键盘不收起
+  $('pic').onclick = () => $('file').click();
+  $('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) sendImage(f); };
+  // 表情键、发图键：按下时不抢输入框的焦点，否则键盘先往下收、按钮跟着挪走，这一下就点空了
+  $('stk').onpointerdown = (e) => e.preventDefault();
+  $('pic').onpointerdown = (e) => e.preventDefault();
+  $('stk').onclick = () => {
+    const p = $('panel');
+    if (p.classList.contains('open')) { p.classList.remove('open'); closing = false; fit(true); return; }
+    // 表情栏做成和键盘一样高、先铺在键盘底下，再收键盘：键盘往下滑就露出表情栏，输入框不动
+    if (lastKb > 150) p.style.height = lastKb - SAFE + 'px';
+    p.classList.add('open'); closing = false; fit(true);
+    if (document.activeElement === box) box.blur();
+    keepBottom();
+  };
+  $('panel').onclick = (e) => { const b = e.target.closest('button'); if (b) { send(stickerMd(b.dataset.n, b.dataset.l)); $('panel').classList.remove('open'); closing = false; fit(true); } };
+  $('who').onclick = openProfile;
+  $('find').onclick = openSearch;
+  $('qx').onclick = closeSearch;
+  $('q').oninput = search;
+  $('q').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('q').blur(); } };   // 回车只收键盘，好看全部结果
+  $('q').onfocus = $('q').onblur = () => follow();
+  $('hits').onclick = (e) => { const b = e.target.closest('button[data-id]'); if (b) jumpTo(b.dataset.id); };
+  $('list').addEventListener('scroll', (e) => { const l = e.target; l._near = l.scrollHeight - l.scrollTop - l.clientHeight < 120; }, { passive: true });
+  $('list').onclick = (e) => {
+    const el = e.target.closest('.msg'); if (!el || e.target.closest('a')) return;
+    if (el.dataset.lid) return retry(el.dataset.lid);          // 没发出去的：点一下重发
+    const n = +el.dataset.issue;
+    if (n) setTarget(n, el.dataset.title);                      // 点它另开话题里的消息：回复到那个话题
+  };
+  drawHeader();
+  refresh(true);
+}
+
+function text() { return $('box').value.trim(); }
+function syncBox() {                               // 有字才出发送键，没字时那个位置是发图
+  const box = $('box'), has = !!text();
+  $('send').hidden = !has; $('pic').hidden = has;
+  box.style.height = 'auto'; box.style.height = box.scrollHeight + 2 + 'px';
+}
+function setText(t) { const box = $('box'); box.value = t; syncBox(); box.setSelectionRange(t.length, t.length); }
+function focusBox() { const box = $('box'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
+function submit() { const t = text(); if (t) { setText(''); send(t); } }
+
+function setTarget(n, title) {
+  target = n; targetTitle = title || '';
+  const t = $('target');
+  if (n === CHAT) { t.style.display = 'none'; return; }
+  t.style.display = 'block';
+  t.innerHTML = `回复到《${esc(targetTitle)}》<button id="untarget">取消</button>`;
+  $('untarget').onclick = () => setTarget(CHAT);
+}
+
+function drawHeader() {
+  if (!$('name')) return;
+  $('name').textContent = displayName();
+  $('state').innerHTML = stateText();
+  $('ava').src = avatarSrc();
+  document.title = displayName();
+  if ($('profile').classList.contains('open')) drawProfileCard();
+}
+
+// ---------- 消息 ----------
+function bubble(m) {
+  if (m.img && !m.uploaded) return `<img class="photo" src="${m.img}" alt="">`;
+  const ph = (m.body || '').trim().match(/^!\[([^\]]*)\]\((\S+)\)$/);
+  if (ph && ph[2].startsWith(IMG_URL)) return `<img class="photo" alt="${esc(ph[1])}" data-src="${esc(ph[2])}">`;
+  const st = (m.body || '').trim().match(STICKER_RE);
+  return st ? `<img class="sticker" src="stickers/${st[2].split('/').pop()}" alt="${esc(st[1])}">` : `<div class="bubble">${render(m.body)}</div>`;
+}
+
+function draw(force) {
+  const list = $('list'); if (!list) return;
+  const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
+  const sig = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '')).join();
+  if (sig === lastSig && !force) return;
+  lastSig = sig;
+  const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+  if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; return; }
+  let html = '', day = '';
+  for (const m of all) {
+    if (dayOf(m.at) !== day) { day = dayOf(m.at); html += `<div class="day">${day}（UTC）</div>`; }
+    const mine = m.who === ME;
+    let meta = utc(m.at) + (mine && m.eyes.includes(OWNER) ? ' · 👀' : '');
+    if (m.status === 'sending') meta = '发送中…';
+    if (m.status === 'failed') meta = '<span class="fail">! 没发出去，点一下重发</span>';
+    const tag = m.issue !== CHAT ? `<span class="tag">《${esc(m.title)}》</span>` : '';
+    const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
+    html += `<div class="msg ${mine ? 'me' : 'it'} ${m.status || ''}" ${attrs}>${tag}${bubble(m)}<div class="meta">${meta}</div></div>`;
+  }
+  list.innerHTML = html;
+  if (near || force) list.scrollTop = list.scrollHeight;
+  loadPhotos(list);
+}
+
+// 聊天图片在私有仓库里：用令牌取回来，转成本页能显示的地址（同一张只取一次）
+const photoCache = {};
+function loadPhotos(root) {
+  root.querySelectorAll('img.photo[data-src]').forEach(async (img) => {
+    const url = img.dataset.src;
+    try {
+      photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
+        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' } })
+        .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then((b) => URL.createObjectURL(b)));
+      img.src = await photoCache[url];
+      const l = $('list'); if (l && l.scrollHeight - l.scrollTop - l.clientHeight < 400) l.scrollTop = l.scrollHeight;
+    } catch { delete photoCache[url]; img.alt = '图片没加载出来'; }
+  });
+}
+function keepBottom() { requestAnimationFrame(() => { const l = $('list'); if (l) l.scrollTop = l.scrollHeight; }); }
+
+async function refresh(first) {
+  if (!token && !DEMO) return showLogin();
+  loadStatus();
+  if (first) loadProfile();
+  try {
+    msgs = await loadMessages();
+    // 上次没确认的（比如发送中途关了页面）：GitHub 上已经有了就去掉，没有就算失败
+    outbox = outbox.filter((o) => !msgs.some((m) => m.who === ME && m.body === o.body && m.issue === o.issue && m.at >= new Date(Date.parse(o.at) - 120e3).toISOString()));
+    for (const o of outbox) if (o.status === 'sending' && !o.live) o.status = 'failed';
+    saveOutbox();
+    draw(first);
+    markRead().catch(() => {});
+    ping().catch(() => {});
+  } catch (e) { if (e.message !== '401') toast('加载失败：' + e.message.slice(0, 80)); }
+}
+
+function saveOutbox() {
+  try { localStorage.setItem('outbox', JSON.stringify(outbox.map(({ live, ...o }) => o))); }
+  catch { localStorage.setItem('outbox', JSON.stringify(outbox.filter((o) => !o.img || o.uploaded).map(({ live, ...o }) => o))); }  // 手机存储满了：没传上的图只留在这一页
+}
+
+// 发送：先显示在聊天里，后台发出去；失败标红，点一下重发，字不会丢
+function send(body) {
+  const o = { lid: 'l' + Date.now() + Math.random().toString(36).slice(2, 6), issue: target, title: targetTitle || '聊天',
+              body, at: new Date().toISOString(), status: 'sending', live: true };
+  outbox.push(o); saveOutbox();
+  setTarget(CHAT);
+  draw(); keepBottom();
+  deliver(o);
+}
+async function sendImage(file) {
+  let img;
+  try { img = await shrink(file); } catch { return toast('这张图读不出来'); }
+  const o = { lid: 'l' + Date.now() + Math.random().toString(36).slice(2, 6), issue: target, title: targetTitle || '聊天',
+              body: '', img, at: new Date().toISOString(), status: 'sending', live: true };
+  outbox.push(o); saveOutbox();
+  setTarget(CHAT);
+  draw(); keepBottom();
+  deliver(o);
+}
+function shrink(file) {                            // 长边缩到 1600 像素，转 JPEG
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.85));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); fail(); };
+    im.src = url;
+  });
+}
+function retry(lid) {
+  const o = outbox.find((x) => x.lid === lid);
+  if (!o || o.status !== 'failed') return;
+  o.status = 'sending'; o.live = true; saveOutbox(); draw(); deliver(o);
+}
+async function deliver(o) {
+  try {
+    let c;
+    if (o.img && !o.uploaded) {                    // 先把图传到图片仓库，再发一条带图的消息
+      const d = new Date(o.at), path = `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${o.lid.slice(-4)}.jpg`;
+      if (DEMO) await new Promise((r) => setTimeout(r, 400));
+      else await gh(`/repos/${IMG_REPO}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: '图片', content: o.img.split(',')[1] }) });
+      photoCache[IMG_URL + path] = Promise.resolve(o.img);
+      o.body = `![图片](${IMG_URL}${path})`; o.uploaded = true; saveOutbox();
+    }
+    if (DEMO) { await new Promise((r) => setTimeout(r, 600)); c = { node_id: 'd' + o.lid, created_at: new Date().toISOString() }; demo.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] }); }
+    else c = await gh(`/repos/${OWNER}/${REPO}/issues/${o.issue}/comments`, { method: 'POST', body: JSON.stringify({ body: o.body }) });
+    outbox = outbox.filter((x) => x !== o); saveOutbox();
+    msgs.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] });
+  } catch (e) {
+    o.status = 'failed'; o.live = false; saveOutbox();
+  }
+  draw();
+}
+
+// ---------- 它的主页 ----------
+let notes = null;                                   // [{path, text, at}]
+function openProfile() {
+  const p = $('profile');
+  p.innerHTML = `<header><button class="back" id="back">‹ 聊天</button></header>
+    <div class="pscroll" id="pscroll"><div class="card" id="card"></div>
+    <div class="sec">动态</div><div id="posts"><div class="none">加载中…</div></div></div>`;
+  $('back').onclick = closeProfile;
+  p.classList.add('open'); $('box').blur(); $('panel').classList.remove('open'); closing = false; fit(true);
+  drawProfileCard();
+  loadNotes();
+}
+function closeProfile() { $('profile').classList.remove('open'); }
+
+function drawProfileCard() {
+  const remark = localStorage.getItem('remark') || '';
+  const real = profile.name || OWNER;
+  $('card').innerHTML = `<img class="ava big" src="${avatarSrc()}" alt="">
+    <div class="pname">${esc(displayName())}</div>
+    <div class="sub">${remark ? `名字：${esc(real)} · ` : ''}@${OWNER}</div>
+    <div class="sub">${stateText(true)}</div>
+    ${profile.bio ? `<div class="bio">${esc(profile.bio)}</div>` : ''}
+    <div id="rm"><button class="remark" id="rmBtn">${remark ? '改备注' : '设置备注'}</button></div>`;
+  $('rmBtn').onclick = () => {
+    $('rm').innerHTML = `<div class="remark-edit"><input id="rmIn" maxlength="20" placeholder="只有你看得到" value="${esc(remark)}"><button id="rmOk">好</button></div>`;
+    const inp = $('rmIn'); inp.focus();
+    $('rmOk').onclick = () => {
+      const v = inp.value.trim();
+      v ? localStorage.setItem('remark', v) : localStorage.removeItem('remark');
+      drawHeader(); drawProfileCard();
+    };
+  };
+}
+
+async function loadNotes() {
+  try {
+    const [n, l] = await Promise.all([fetchNotes(), fetchLikes()]);
+    notes = n; likes = l;
+  } catch (e) { if (!notes) { $('posts').innerHTML = `<div class="none">没加载出来：${esc(e.message.slice(0, 60))}</div>`; return; } }
+  drawPosts();
+}
+
+async function fetchNotes() {
+  if (DEMO) return demoNotes();
+  const tree = (dir) => `${dir}: object(expression: "HEAD:${dir}") { ... on Tree { entries { name type object { ... on Blob { text isBinary } } } } }`;
+  const d = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { ${NOTE_DIRS.map(tree).join(' ')} } }`);
+  const files = [];
+  for (const dir of NOTE_DIRS) {
+    for (const e of d.repository[dir]?.entries || []) {
+      if (e.type !== 'blob' || e.name.startsWith('.') || !e.object || e.object.isBinary) continue;
+      files.push({ path: `${dir}/${e.name}`, text: e.object.text || '' });
+    }
+  }
+  if (!files.length) return [];
+  // 每篇最后一次修改的时间（新的在上面）：一次查询，每篇一个别名
+  const hist = files.map((f, i) => `f${i}: history(first: 1, path: ${JSON.stringify(f.path)}) { nodes { committedDate } }`).join(' ');
+  const h = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { defaultBranchRef { target { ... on Commit { ${hist} } } } } }`);
+  const t = h.repository.defaultBranchRef.target;
+  files.forEach((f, i) => (f.at = t[`f${i}`].nodes[0]?.committedDate || ''));
+  return files.sort((a, b) => b.at.localeCompare(a.at));
+}
+async function fetchLikes() {
+  if (DEMO) return likes;
+  return JSON.parse((await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`)).body || '{}');
+}
+
+function drawPosts() {
+  const box = $('posts'); if (!box) return;
+  if (!notes.length) { box.innerHTML = '<div class="none">还没有动态</div>'; return; }
+  box.innerHTML = notes.map((n, i) => `<div class="post" data-i="${i}">
+    <div class="ph"><b>${esc(n.path)}</b><span>${n.at ? utc(n.at, true) : ''}</span></div>
+    <div class="pbody fold">${render(n.text)}</div><button class="more" style="display:none">展开</button>
+    <div class="pacts"><button class="like ${likes[n.path] ? 'liked' : ''}">${likes[n.path] ? '♥ 已赞' : '♡ 赞'}</button><button class="talk">💬 聊聊</button></div></div>`).join('');
+  box.querySelectorAll('.post').forEach((el) => {              // 超过约 8 行才折叠
+    const b = el.querySelector('.pbody'), more = el.querySelector('.more');
+    if (b.scrollHeight > b.clientHeight + 4) more.style.display = 'block'; else b.classList.remove('fold');
+  });
+  box.onclick = (e) => {
+    const post = e.target.closest('.post'); if (!post) return;
+    const n = notes[+post.dataset.i];
+    if (e.target.closest('.more')) {
+      const b = post.querySelector('.pbody'), folded = b.classList.toggle('fold');
+      e.target.textContent = folded ? '展开' : '收起';
+    } else if (e.target.closest('.like')) toggleLike(n.path);
+    else if (e.target.closest('.talk')) {
+      closeProfile(); setTarget(CHAT); setText(`说的是 ${n.path}\n`); focusBox();
+    }
+  };
+}
+
+// 赞：记在 Issue #4（{路径: 时间}），它醒来时会知道上次醒来以后你赞了哪些。再点一次取消
+let likeBusy = Promise.resolve();
+function toggleLike(path) {
+  const before = { ...likes };
+  if (likes[path]) delete likes[path]; else likes[path] = new Date().toISOString();
+  drawPosts();
+  if (DEMO) return;
+  likeBusy = likeBusy.then(async () => {
+    try {
+      const cur = await fetchLikes();                           // 以 GitHub 上的为准再改，别的手机赞的不会被覆盖
+      if (likes[path]) cur[path] = likes[path]; else delete cur[path];
+      await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`, { method: 'PATCH', body: JSON.stringify({ body: JSON.stringify(cur, null, 1) }) });
+      likes = cur;
+    } catch (e) { likes = before; toast('没赞上：' + e.message.slice(0, 60)); }
+    drawPosts();
+  });
+}
+
+// ---------- 搜聊天记录 ----------
+// 第一次搜时把每个话题超过 100 条的更早消息全部取回来（只在这次打开页面的内存里，关了页面再搜会重新取）
+let older = null, olderLoading = null;
+function loadOlder() {
+  if (older || olderLoading) return olderLoading;
+  olderLoading = (async () => {
+    const got = [];
+    if (!DEMO) {
+      const d = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { issues(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { number title comments { totalCount } } } } }`);
+      for (const is of d.repository.issues.nodes) {
+        if (NOT_CHAT.includes(is.number) || is.comments.totalCount <= 100) continue;   // 不到 100 条的平时就全取到了
+        let after = null;
+        do {
+          const c = (await gql(`query($n: Int!, $after: String) { repository(owner: "${OWNER}", name: "${REPO}") { issue(number: $n) {
+            comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id body createdAt author { login } ${EYES} } } } } }`,
+            { n: is.number, after })).repository.issue.comments;
+          for (const x of c.nodes) got.push(toMsg(x, is));
+          after = c.pageInfo.hasNextPage ? c.pageInfo.endCursor : null;
+        } while (after);
+      }
+    }
+    older = got; olderLoading = null;
+    msgs = withOlder(msgs); draw();
+    search();
+  })().catch((e) => { olderLoading = null; toast('更早的记录没取到：' + e.message.slice(0, 60)); });
+  return olderLoading;
+}
+function openSearch() {
+  const p = $('panel'); if (p.classList.contains('open')) { p.classList.remove('open'); closing = false; fit(true); }
+  $('search').classList.add('open');
+  $('q').focus();                                  // 要在点按的这一下里聚焦，iOS 才会弹键盘
+  loadOlder();
+  search();
+}
+function closeSearch() { $('q').value = ''; $('hits').innerHTML = ''; $('q').blur(); $('search').classList.remove('open'); }
+function plain(m) {                                // 拿来搜的文字：表情包、图片换成 [哈哈]、[图片]
+  const b = (m.body || '').trim(), st = b.match(STICKER_RE);
+  return st ? `[${st[1]}]` : /^!\[[^\]]*\]\(\S+\)$/.test(b) ? '[图片]' : b.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ');   // 链接只留文字
+}
+function search() {
+  const q = $('q').value.trim(), hits = $('hits');
+  if (!q) { hits.innerHTML = ''; return; }
+  const k = q.toLowerCase();
+  const found = msgs.filter((m) => plain(m).toLowerCase().includes(k)).reverse();   // 新的在上
+  const row = (m) => {
+    const t = plain(m), i = t.toLowerCase().indexOf(k), from = Math.max(0, i - 14);
+    const who = m.who === ME ? '我' : displayName();
+    const where = m.issue !== CHAT ? ` · 《${esc(m.title)}》` : '';
+    return `<button data-id="${m.id}"><div class="when">${esc(who)} · ${dayOf(m.at)} ${utc(m.at)}${where}</div>
+      <div class="txt">${from ? '…' : ''}${esc(t.slice(from, i))}<mark>${esc(t.slice(i, i + q.length))}</mark>${esc(t.slice(i + q.length, i + q.length + 80))}</div></button>`;
+  };
+  hits.innerHTML = found.slice(0, 100).map(row).join('')
+    + `<div class="note">${!found.length ? '没找到' : found.length > 100 ? `共 ${found.length} 条，只列最近 100 条，多打几个字缩小范围` : `共 ${found.length} 条`}${olderLoading && !older ? ' · 正在取更早的记录…' : ''}</div>`;
+}
+function jumpTo(id) {
+  closeSearch();
+  const el = $('list').querySelector(`.msg[data-id="${CSS.escape(id)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.remove('hit'); void el.offsetWidth; el.classList.add('hit');   // 闪一下，看得出是哪条
+}
+
+// ---------- 键盘：整个页面跟着可见区域走，顶栏固定 ----------
+const SAFE = parseFloat(getComputedStyle(document.getElementById('safe')).paddingBottom) || 0;   // 底部安全区有多高
+let lastKb = 0, closing = false;                   // 最近一次键盘多高；表情栏是不是在等键盘盖住了再收
+function fit(force) {
+  const vv = window.visualViewport, app = $('app');
+  if (!vv || !app) return;
+  const p = $('panel');
+  let panel = !!p && p.classList.contains('open');
+  const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);  // 键盘（连上面那条）占了多高
+  if (!panel && kb > 150) lastKb = kb;
+  if (panel && closing && kb >= p.offsetHeight + SAFE - 2) {            // 键盘升上来盖住表情栏了：这时再收，输入框不动
+    p.classList.remove('open'); closing = false; panel = false;
+  }
+  const sig = `${vv.height}|${vv.offsetTop}|${panel}`;
+  if (app._sig === sig && !force) return;          // 没变就不动，免得每帧白白重排
+  app._sig = sig;
+  const list = $('list');
+  const near = list && list._near !== false;       // 用滚动时记下的"在不在底部"；高度变了以后再量就不准了
+  // 表情栏开着时页面按整屏高算（表情栏就铺在键盘的位置上），否则按可见高度算
+  app.style.height = (panel ? window.innerHeight : vv.height) + 'px';
+  app.style.transform = `translateY(${vv.offsetTop}px)`;
+  app.style.setProperty('--padb', (panel ? SAFE + 7 : Math.max(7, SAFE + 15 - kb)) + 'px');   // 没键盘时离底边多留 8，键盘升起来时一路收到 7
+  if (near) list.scrollTop = list.scrollHeight;
+}
+// 键盘升起/收起的动画里，iOS 往往快结束才报一次"可见区域变了"，输入栏就会先停着再一下跳上去。
+// 所以聚焦、失焦、可见区域一变，就在接下来 0.8 秒里每一帧都对一次，让输入栏贴着键盘走。
+let followUntil = 0, following = false;
+function follow() {
+  followUntil = performance.now() + 800;
+  if (following) return;
+  following = true;
+  const step = () => {
+    fit();
+    if (performance.now() < followUntil) return requestAnimationFrame(step);
+    following = false;
+    if (closing) { $('panel').classList.remove('open'); closing = false; fit(true); }   // 键盘没盖住（比如外接键盘）也收掉
+  };
+  requestAnimationFrame(step);
+}
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', () => { fit(); follow(); });
+  visualViewport.addEventListener('scroll', fit);
+}
+window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0, 0); });
+
+// 打开着的时候每分钟刷新一次；切回来时马上刷新
+setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh(); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) refresh(); });
+
+// ---------- 假数据（#demo）----------
+const demo = [];
+function demoMessages() {
+  if (!demo.length) {
+    const t = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+    demo.push(
+      { id: 'a', issue: 1, title: '聊天', body: '演示：对方发的一条消息，带个链接。\n\n[链接](https://example.com)', at: t(26), who: OWNER, eyes: [ME] },
+      { id: 'b', issue: 1, title: '聊天', body: '演示：我发的一条消息', at: t(25), who: ME, eyes: [OWNER] },
+      { id: 'b2', issue: 1, title: '聊天', body: stickerMd('haha', '哈哈'), at: t(25), who: OWNER, eyes: [ME] },
+      { id: 'c', issue: 5, title: '演示话题', body: '演示：另开话题里的一条消息，带 `代码`。', at: t(3), who: OWNER, eyes: [] },
+      { id: 'd', issue: 1, title: '聊天', body: '演示：我刚发的', at: t(1), who: ME, eyes: [] });
+  }
+  return demo.slice().sort((a, b) => a.at.localeCompare(b.at));
+}
+function demoNotes() {
+  const t = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+  return [
+    { path: 'diary/演示.md', at: t(2), text: '演示：一篇短笔记。' },
+    { path: 'topics/演示.md', at: t(20), text: '# 演示\n\n' + '演示：一篇长笔记，用来看折叠。'.repeat(8) },
+  ];
+}
+
+if (DEMO || token) showChat(); else showLogin();
+</script>
+</body>
+</html>
