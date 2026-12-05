@@ -516,15 +516,18 @@ function draw(force) {
     const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
     html += `<div class="msg ${mine ? 'me' : 'it'} ${m.status || ''}" ${attrs}>${tag}${bubble(m)}<div class="meta">${meta}</div></div>`;
   }
-  if (append) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;   // 别的变了（👀、发送状态）才整页重画
+  if (append) list.insertAdjacentHTML('beforeend', html); else { photoSize.disconnect(); list.innerHTML = html; }   // 别的变了（👀、发送状态）才整页重画；旧图片不再盯
   shown = keys; shownDay = day;
   if (near || force) list.scrollTop = list.scrollHeight;
   loadPhotos(list);
 }
 
+// 图片显示出来会从占位的小方块变高：本来在底部的话，在画到屏幕之前就补到底，看不到往上跳
+const photoSize = new ResizeObserver(() => { const l = $('list'); if (l && l._near !== false) l.scrollTop = l.scrollHeight; });
 // 聊天图片在私有仓库里：用令牌取回来，转成本页能显示的地址（同一张只取一次）
 const photoCache = {};
 function loadPhotos(root) {
+  root.querySelectorAll('img.photo').forEach((img) => photoSize.observe(img));
   root.querySelectorAll('img.photo[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰
     const url = img.dataset.src;
     try {
@@ -532,7 +535,6 @@ function loadPhotos(root) {
         { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' } })
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then((b) => URL.createObjectURL(b)));
       img.src = await photoCache[url];
-      const l = $('list'); if (l && l.scrollHeight - l.scrollTop - l.clientHeight < 400) l.scrollTop = l.scrollHeight;
     } catch { delete photoCache[url]; img.alt = '图片没加载出来'; }
   });
 }
