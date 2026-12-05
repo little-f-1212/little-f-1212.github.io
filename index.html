@@ -153,6 +153,10 @@
   .pbody img { max-width: 100%; }
   .more { border: none; background: none; color: var(--accent); font-size: 13px; padding: 4px 0; }
   #moreNotes { display: block; margin: 6px auto 18px; font-size: 14px; }
+  .pbody .dim { color: var(--muted); font-size: 13px; }
+  .post .pp { color: var(--muted); font-size: 12px; margin: -2px 0 6px; overflow-wrap: anywhere; }
+  .seen { text-align: center; color: var(--muted); font-size: 12px; margin: 10px 12px; display: flex; align-items: center; gap: 8px; }
+  .seen::before, .seen::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
   .pacts { display: flex; gap: 18px; margin-top: 6px; }
   .pacts button { border: none; background: none; color: var(--muted); font-size: 13px; padding: 4px 0; display: flex; align-items: center; gap: 4px; }
   .pacts button.liked { color: var(--danger); }
@@ -615,12 +619,6 @@ async function deliver(o) {
 }
 
 // ---------- 它的主页 ----------
-let notes = null;                                   // [{path, oid, at}]，正文在 noteText
-// 动态先只取文件列表（名字 + 版本号）；最后修改时间按版本号存手机，没变的不再查；正文按版本号缓存，一次加载 10 篇
-const NOTE_PAGE = 10;
-let noteMeta = JSON.parse(localStorage.getItem('noteMeta') || '{}');   // {路径: {oid, at}}
-const noteText = {};                                                  // {版本号: 正文}，这次打开页面的内存里
-let notesShown = NOTE_PAGE;
 function openProfile() {
   const p = $('profile');
   p.innerHTML = `<header><button class="back" id="back">‹ 聊天</button></header>
@@ -654,83 +652,162 @@ function drawProfileCard() {
   };
 }
 
+// 动态 = 它写笔记的时间线（像朋友圈）：每次提交改到的每篇 diary/、topics/ 是一条，只显示这次新写的几行，"看全文"看整篇。
+// 提交列表按文件夹各取一页（每页 30 个）合起来按时间排；一个提交改了哪几行查过就存手机（提交不会再变），最多存 300 个。
+// 一次显示 10 条，"再看"只接在后面；再打开主页先画内存里的，新提交插到最上面，已经画好的不重画。
+// 上次看到最上面那条记在手机里，下次在它上面画一条"上次看到这里"。
+const FEED_PAGE = 10, COMMIT_PAGE = 30, COMMIT_KEEP = 300;
+let feed = null;                                    // {streams: {目录: {shas, page, done}}, commits: {sha: 日期}, posts: [条], shown}
+let commitCache = (() => { try { return JSON.parse(localStorage.getItem('commitCache') || '{}'); } catch { return {}; } })();
+const fullText = {};                                // {路径: 现在的全文}，这次打开页面的内存里
+localStorage.removeItem('noteMeta');                // 以前按文件显示时存的，不用了
+
+let seenAtOpen = null;                              // 这次打开主页时，上次看到的最上面那条
 async function loadNotes() {
+  const fresh = !feed;
+  seenAtOpen = localStorage.getItem('feedSeen');
+  if (!fresh) drawPosts();                          // 先把内存里的画出来，再去看有没有新的
   try {
-    const [n, l] = await Promise.all([fetchNotes(), fetchLikes()]);
-    notesShown = NOTE_PAGE;
-    await fetchTexts(n.slice(0, notesShown));
-    notes = n; likes = l;
-  } catch (e) { if (!notes) { $('posts').innerHTML = `<div class="none">没加载出来：${esc(e.message.slice(0, 60))}</div>`; return; } }
+    if (fresh) feed = { streams: Object.fromEntries(NOTE_DIRS.map((d) => [d, { shas: [], page: 0, done: false }])), commits: {}, posts: [], shown: FEED_PAGE };
+    const [l, added] = await Promise.all([fetchLikes(), fresh ? null : newCommits()]);
+    likes = l;
+    if (added === false) { feed = null; return loadNotes(); }   // 隔太久，新提交超过一页接不上：整份重来
+    await fillFeed(feed.shown);
+  } catch (e) {
+    if (fresh) feed = null;
+    if (!$('posts')?.querySelector('.post')) $('posts').innerHTML = `<div class="none">没加载出来：${esc(e.message.slice(0, 60))}</div>`;
+    return;
+  }
   drawPosts();
+}
+// 某个文件夹再取一页提交
+async function morePage(dir) {
+  const s = feed.streams[dir];
+  const list = DEMO ? demoCommits(dir, s.page) : await gh(`/repos/${OWNER}/${REPO}/commits?path=${dir}&per_page=${COMMIT_PAGE}&page=${s.page + 1}`);
+  s.page++; s.done = list.length < COMMIT_PAGE;
+  for (const c of list) { s.shas.push(c.sha); feed.commits[c.sha] = c.commit.committer.date; }
+}
+// 已经能确定先后的提交：每个还没取完的文件夹，比它取到的最早那个还早的，可能还有没取到的
+function readyCommits() {
+  const open = Object.values(feed.streams).filter((s) => !s.done);
+  const floor = open.length ? open.map((s) => feed.commits[s.shas.at(-1)] || '9').sort().at(-1) : '';
+  return Object.entries(feed.commits).filter(([, at]) => at >= floor).sort((a, b) => b[1].localeCompare(a[1])).map(([sha]) => sha);
+}
+// 取够 n 条动态（提交 → 改了哪几篇）
+async function fillFeed(n) {
+  for (;;) {
+    const ready = readyCommits();
+    feed.posts = (await Promise.all(ready.map(commitDetail))).flat();
+    if (feed.posts.length >= n) return;
+    const open = Object.entries(feed.streams).filter(([, s]) => !s.done);
+    if (!open.length) return;
+    const [dir] = open.sort((a, b) => (feed.commits[b[1].shas.at(-1)] || '9').localeCompare(feed.commits[a[1].shas.at(-1)] || '9'))[0];
+    await morePage(dir);
+  }
+}
+// 一个提交里改到的笔记：[{key, sha, path, msg, at, add, del, text, isNew}]
+async function commitDetail(sha) {
+  if (!commitCache[sha]) {
+    const c = DEMO ? demoDetail(sha) : await gh(`/repos/${OWNER}/${REPO}/commits/${sha}`);
+    commitCache[sha] = { msg: c.commit.message.split('\n')[0], at: c.commit.committer.date,
+      files: c.files.filter((f) => NOTE_DIRS.some((d) => f.filename.startsWith(d + '/')) && f.filename.endsWith('.md') && f.status !== 'removed')
+        .map((f) => ({ path: f.filename, add: f.additions, del: f.deletions, isNew: f.status === 'added', big: f.patch === undefined,
+          text: (f.patch || '').split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n') })) };
+    const keep = Object.entries(commitCache).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, COMMIT_KEEP);
+    commitCache = Object.fromEntries(keep);
+    try { localStorage.setItem('commitCache', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
+  }
+  const c = commitCache[sha];
+  return c.files.map((f) => ({ ...f, key: `${sha}:${f.path}`, sha, msg: c.msg, at: c.at }));
+}
+// 再打开主页：只取每个文件夹最新一页，没见过的提交加进来。接不上（新的超过一页）返回 false
+async function newCommits() {
+  let gap = false;
+  for (const dir of NOTE_DIRS) {
+    const s = feed.streams[dir], list = DEMO ? [] : await gh(`/repos/${OWNER}/${REPO}/commits?path=${dir}&per_page=${COMMIT_PAGE}`);
+    const fresh = list.filter((c) => !(c.sha in feed.commits));
+    if (fresh.length === list.length && list.length && s.shas.length) gap = true;
+    s.shas.unshift(...fresh.map((c) => c.sha));
+    for (const c of fresh) feed.commits[c.sha] = c.commit.committer.date;
+  }
+  return !gap;
 }
 
-async function fetchNotes() {
-  if (DEMO) return demoNotes();
-  const tree = (dir) => `${dir}: object(expression: "HEAD:${dir}") { ... on Tree { entries { name type oid object { ... on Blob { isBinary } } } } }`;
-  const d = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { ${NOTE_DIRS.map(tree).join(' ')} } }`);
-  const files = [];
-  for (const dir of NOTE_DIRS) {
-    for (const e of d.repository[dir]?.entries || []) {
-      if (e.type !== 'blob' || e.name.startsWith('.') || !e.object || e.object.isBinary) continue;
-      files.push({ path: `${dir}/${e.name}`, oid: e.oid });
-    }
-  }
-  // 新的、改过的才查最后修改时间：每篇一个别名，一次最多 50 篇
-  const stale = files.filter((f) => noteMeta[f.path]?.oid !== f.oid);
-  for (let i = 0; i < stale.length; i += 50) {
-    const part = stale.slice(i, i + 50);
-    const hist = part.map((f, k) => `f${k}: history(first: 1, path: ${JSON.stringify(f.path)}) { nodes { committedDate } }`).join(' ');
-    const t = (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { defaultBranchRef { target { ... on Commit { ${hist} } } } } }`))
-      .repository.defaultBranchRef.target;
-    part.forEach((f, k) => (noteMeta[f.path] = { oid: f.oid, at: t[`f${k}`].nodes[0]?.committedDate || '' }));
-  }
-  const keep = {};                                   // 删掉的文件不留
-  for (const f of files) { keep[f.path] = noteMeta[f.path]; f.at = keep[f.path].at; }
-  noteMeta = keep; localStorage.setItem('noteMeta', JSON.stringify(keep));
-  return files.sort((a, b) => b.at.localeCompare(a.at));
-}
-// 要显示的几篇里还没取过正文的，一次查询取回
-async function fetchTexts(list) {
-  const need = list.filter((f) => !(f.oid in noteText));
-  if (!need.length) return;
-  const q = need.map((f, k) => `t${k}: object(oid: "${f.oid}") { ... on Blob { text } }`).join(' ');
-  const r = (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { ${q} } }`)).repository;
-  need.forEach((f, k) => (noteText[f.oid] = r[`t${k}`]?.text || ''));
-}
-async function moreNotes() {
-  notesShown += NOTE_PAGE;
-  try { await fetchTexts(notes.slice(0, notesShown)); } catch (e) { notesShown -= NOTE_PAGE; toast('没加载出来：' + e.message.slice(0, 60)); }
-  drawPosts();
-}
 async function fetchLikes() {
   if (DEMO) return likes;
   return JSON.parse((await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`)).body || '{}');
 }
 
+function postHtml(n) {
+  const what = n.big ? '改动太大，点"看全文"' : n.isNew ? '新开了这篇' : `+${n.add} 行${n.del ? ` · 删了 ${n.del} 行` : ''}`;
+  return `<div class="post" data-k="${esc(n.key)}">
+    <div class="ph"><b>${esc(n.msg)}</b><span>${utc(n.at, true)}</span></div>
+    <div class="pp">${esc(n.path)} · ${what}</div>
+    <div class="pbody fold">${n.text.trim() ? render(n.text) : `<span class="dim">${n.del ? `删了 ${n.del} 行，没有新写的` : '（没有文字）'}</span>`}</div>
+    <button class="more" style="display:none">展开</button>
+    <div class="pacts"><button class="like" data-path="${esc(n.path)}"></button><button class="talk">💬 聊聊</button><button class="whole">📄 看全文</button></div></div>`;
+}
 function drawPosts() {
-  const box = $('posts'); if (!box) return;
-  if (!notes.length) { box.innerHTML = '<div class="none">还没有动态</div>'; return; }
-  box.innerHTML = notes.slice(0, notesShown).map((n, i) => `<div class="post" data-i="${i}">
-    <div class="ph"><b>${esc(n.path)}</b><span>${n.at ? utc(n.at, true) : ''}</span></div>
-    <div class="pbody fold">${render(noteText[n.oid])}</div><button class="more" style="display:none">展开</button>
-    <div class="pacts"><button class="like ${likes[n.path] ? 'liked' : ''}">${likes[n.path] ? '♥ 已赞' : '♡ 赞'}</button><button class="talk">💬 聊聊</button></div></div>`).join('')
-    + (notes.length > notesShown ? `<button class="more" id="moreNotes">再看 ${Math.min(NOTE_PAGE, notes.length - notesShown)} 篇（共 ${notes.length} 篇）</button>` : '');
-  if ($('moreNotes')) $('moreNotes').onclick = moreNotes;
-  box.querySelectorAll('.post').forEach((el) => {              // 超过约 8 行才折叠
-    const b = el.querySelector('.pbody'), more = el.querySelector('.more');
-    if (b.scrollHeight > b.clientHeight + 4) more.style.display = 'block'; else b.classList.remove('fold');
+  const box = $('posts'); if (!box || !feed) return;
+  const show = feed.posts.slice(0, feed.shown);
+  if (!show.length) { box.innerHTML = '<div class="none">还没有动态</div>'; return; }
+  const have = [...box.querySelectorAll('.post')].map((el) => el.dataset.k);
+  if (have.length && have.every((k) => show.some((n) => n.key === k))) {      // 已经画好的不动：新的插到最上面，更早的接到后面
+    const top = show.findIndex((n) => n.key === have[0]);
+    box.querySelector('.post').insertAdjacentHTML('beforebegin', show.slice(0, top).map(postHtml).join(''));
+    const last = box.querySelector(`.post[data-k="${CSS.escape(have.at(-1))}"]`), after = show.findIndex((n) => n.key === have.at(-1));
+    last.insertAdjacentHTML('afterend', show.slice(after + 1).map(postHtml).join(''));
+  } else {
+    box.innerHTML = show.map(postHtml).join('');
+  }
+  box.querySelector('.seen')?.remove();
+  const at = show.findIndex((n) => n.key === seenAtOpen);
+  if (at > 0) box.querySelectorAll('.post')[at].insertAdjacentHTML('beforebegin', '<div class="seen">上次看到这里</div>');
+  localStorage.setItem('feedSeen', show[0].key);
+  box.querySelector('#moreNotes')?.remove();
+  if (feed.posts.length > feed.shown || Object.values(feed.streams).some((s) => !s.done))
+    box.insertAdjacentHTML('beforeend', `<button class="more" id="moreNotes">再看 ${FEED_PAGE} 条</button>`);
+  box.querySelectorAll('.post:not([data-ok])').forEach(foldPost);
+  drawLikes();
+  box.onclick = onPostClick;
+}
+function foldPost(el) {                             // 超过约 8 行才折叠
+  el.dataset.ok = 1;
+  const b = el.querySelector('.pbody'), more = el.querySelector('.more');
+  if (b.scrollHeight > b.clientHeight + 4) { b.classList.add('fold'); more.style.display = 'block'; more.textContent = '展开'; }
+  else { b.classList.remove('fold'); more.style.display = 'none'; }
+}
+function drawLikes() {
+  $('posts')?.querySelectorAll('.like').forEach((b) => {
+    const on = !!likes[b.dataset.path];
+    b.classList.toggle('liked', on); b.textContent = on ? '♥ 已赞' : '♡ 赞';
   });
-  box.onclick = (e) => {
-    const post = e.target.closest('.post'); if (!post) return;
-    const n = notes[+post.dataset.i];
-    if (e.target.closest('.more')) {
-      const b = post.querySelector('.pbody'), folded = b.classList.toggle('fold');
-      e.target.textContent = folded ? '展开' : '收起';
-    } else if (e.target.closest('.like')) toggleLike(n.path);
-    else if (e.target.closest('.talk')) {
-      closeProfile(); setTarget(CHAT); setText(`说的是 ${n.path}\n`); focusBox();
+}
+async function onPostClick(e) {
+  if (e.target.closest('#moreNotes')) {
+    e.target.disabled = true;
+    feed.shown += FEED_PAGE;
+    try { await fillFeed(feed.shown); } catch (er) { feed.shown -= FEED_PAGE; toast('没加载出来：' + er.message.slice(0, 60)); e.target.disabled = false; return; }
+    return drawPosts();
+  }
+  const post = e.target.closest('.post'); if (!post) return;
+  const n = feed.posts.find((x) => x.key === post.dataset.k), b = post.querySelector('.pbody');
+  if (e.target.closest('.more')) {
+    e.target.textContent = b.classList.toggle('fold') ? '展开' : '收起';
+  } else if (e.target.closest('.like')) toggleLike(n.path);
+  else if (e.target.closest('.talk')) { closeProfile(); setTarget(CHAT); setText(`说的是 ${n.path}\n`); focusBox(); }
+  else if (e.target.closest('.whole')) {
+    const btn = e.target.closest('.whole'), whole = btn.dataset.on !== '1';
+    if (whole && !(n.path in fullText)) {
+      try {
+        fullText[n.path] = DEMO ? `# 演示全文\n\n${n.text}\n\n（演示：前后还有别的内容）`
+          : (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { object(expression: ${JSON.stringify('HEAD:' + n.path)}) { ... on Blob { text } } } }`)).repository.object?.text ?? '（这篇已经删了）';
+      } catch (er) { toast('没加载出来：' + er.message.slice(0, 60)); return; }
     }
-  };
+    b.innerHTML = whole ? render(fullText[n.path]) : (n.text.trim() ? render(n.text) : '');
+    btn.dataset.on = whole ? '1' : ''; btn.textContent = whole ? '✂️ 只看新写的' : '📄 看全文';
+    delete post.dataset.ok; foldPost(post);
+  }
 }
 
 // 赞：记在 Issue #4（{路径: 时间}），它醒来时会知道上次醒来以后你赞了哪些。再点一次取消
@@ -738,7 +815,7 @@ let likeBusy = Promise.resolve();
 function toggleLike(path) {
   const before = { ...likes };
   if (likes[path]) delete likes[path]; else likes[path] = new Date().toISOString();
-  drawPosts();
+  drawLikes();
   if (DEMO) return;
   likeBusy = likeBusy.then(async () => {
     try {
@@ -747,7 +824,7 @@ function toggleLike(path) {
       await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`, { method: 'PATCH', body: JSON.stringify({ body: JSON.stringify(cur, null, 1) }) });
       likes = cur;
     } catch (e) { likes = before; toast('没赞上：' + e.message.slice(0, 60)); }
-    drawPosts();
+    drawLikes();
   });
 }
 
@@ -1118,13 +1195,17 @@ function demoMessages() {
   }
   return demo.slice().sort((a, b) => a.at.localeCompare(b.at));
 }
-function demoNotes() {
+function demoCommits(dir, page) {                 // 演示：14 个提交，日记和主题混着，有一个两边都改
   const t = (h) => new Date(Date.now() - h * 3600e3).toISOString();
-  return [
-    { path: 'diary/演示.md', at: t(2), text: '演示：一篇短笔记。' },
-    { path: 'topics/演示.md', at: t(20), text: '# 演示\n\n' + '演示：一篇长笔记，用来看折叠。'.repeat(8) },
-    ...Array.from({ length: 12 }, (_, i) => ({ path: `diary/演示-${i + 1}.md`, at: t(30 + i), text: `演示：第 ${i + 1} 篇。` })),
-  ].map((n, i) => { noteText['demo' + i] = n.text; return { path: n.path, at: n.at, oid: 'demo' + i }; });
+  return page ? [] : Array.from({ length: 14 }, (_, i) => ({ sha: 'demo' + i, commit: { committer: { date: t(i * 3 + 1) } } }))
+    .filter((c, i) => (i % 3 === 0 ? true : dir === (i % 2 ? 'diary' : 'topics')));
+}
+function demoDetail(sha) {
+  const i = +sha.slice(4), t = new Date(Date.now() - (i * 3 + 1) * 3600e3).toISOString();
+  const f = (dir, n) => ({ filename: `${dir}/演示${n}.md`, status: i === 13 ? 'added' : 'modified', additions: 3, deletions: i === 2 ? 1 : 0,
+    patch: `@@ -1,2 +1,4 @@\n 旧的一行\n+演示：第 ${i + 1} 次新写的一段。\n+${i === 1 ? '演示：很长的一段，用来看折叠。'.repeat(20) : '第二行。'}` });
+  const files = i % 3 === 0 ? [f('diary', 1), f('topics', 2)] : [f(i % 2 ? 'diary' : 'topics', i % 2 ? 1 : 2)];
+  return { commit: { message: `演示：第 ${i + 1} 次提交`, committer: { date: t } }, files };
 }
 
 function demoLog() {
