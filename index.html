@@ -759,6 +759,8 @@ function toggleLike(path) {
 //     {id: 20261204T193002Z, start, end, turns, used: {five_hour, seven_day}, next, how: self|stamina|timeout|error, error,
 //      woke: {unread, online, likes, remembered: [m1…]}, steps: [{at, k, …}]}
 //     潜意识写好印象后再追加一行 {id, impression: {id, weight, gist, keys, text} 或 null}，同一个 id 合在一起
+//     醒着时也追加（2026-12-05）：一醒来 {id, start, woke, live: true}，之后每分钟 {id, steps: [新的几步]}；睡下那行只带没记过的步骤。
+//     同一个 id 的几行合在一起，steps 接起来按时间排；没有 end 的就是还醒着
 //     k：say{text} read{path} write/edit{path, add, del, diff} cmd{cmd, out} web{url, title, out} search{q, out}
 //        recall{q, ids} assoc{ids, text} notice{text} msg{text} react private{op: 写|读|列, n}；出错的步骤带 err、out
 //     私密笔记只记做了什么：命令、名字、内容、输出都不进日志
@@ -813,8 +815,12 @@ async function loadDay(d) {
   if (dayCache[d]) return;
   const get = (dir) => (logData.files.has(`${dir}/${d}.jsonl`) ? ghText(`/repos/${LOG}/contents/${dir}/${d}.jsonl`).then(parseLines) : []);
   const [w, h] = await Promise.all([get('醒来'), get('房子')]);
-  const byId = {};                                  // 印象是后补的一行：按 id 合进那次醒来
-  for (const r of w) Object.assign(byId[r.id] ||= {}, r);
+  const byId = {};                                  // 印象、醒着时的步骤都是后补的行：按 id 合进那次醒来，步骤接起来
+  for (const { steps, ...r } of w) {
+    const o = Object.assign(byId[r.id] ||= { steps: [] }, r);
+    if (steps) o.steps.push(...steps);
+  }
+  for (const o of Object.values(byId)) o.steps.sort((a, b) => a.at.localeCompare(b.at));
   dayCache[d] = { w: Object.values(byId).filter((r) => r.start), h };
 }
 async function ensureWakes(n) {                     // 取够 n 次醒来：一天一天往前取
@@ -871,11 +877,11 @@ function wakeCard(w) {
   const n = (...ks) => w.steps.filter((s) => ks.includes(s.k)).length;
   const cnt = [['🌐', n('web', 'search')], ['✏️', n('write', 'edit')], ['💬', n('msg')], ['🔒', n('private')], ['⚠️', n('error')]]
     .filter(([, x]) => x).map(([i, x]) => `<span${i === '⚠️' ? ' class="bad"' : ''}>${i} ${x}</span>`).join('');
-  const end = dayOf(w.end) === dayOf(w.start) ? utc(w.end) : utc(w.end, true);
-  const open = openWakes.has(w.id);
+  const live = !w.end, open = openWakes.has(w.id);
+  const end = live ? '现在' : dayOf(w.end) === dayOf(w.start) ? utc(w.end) : utc(w.end, true);
   return `<div class="wk" data-id="${esc(w.id)}"><button class="wh">
-    <div class="l1"><b>${utc(w.start, true)} – ${end}</b><span>${span(Date.parse(w.end) - Date.parse(w.start))} · ${w.turns} 轮${w.used?.five_hour != null ? ` · 体力 −${w.used.five_hour}%` : ''}</span></div>
-    <div class="gist${w.how === 'error' ? ' bad' : ''}">${esc(w.impression?.gist || (w.how === 'error' ? '出错了' : w.impression === undefined ? '印象还在写…' : '这次没留下印象'))}</div>
+    <div class="l1"><b>${utc(w.start, true)} – ${end}</b><span>${span((live ? Date.now() : Date.parse(w.end)) - Date.parse(w.start))}${live ? '' : ` · ${w.turns} 轮`}${w.used?.five_hour != null ? ` · 体力 −${w.used.five_hour}%` : ''}</span></div>
+    <div class="gist${w.how === 'error' ? ' bad' : ''}">${esc(live ? '醒着…（每分钟更新）' : w.impression?.gist || (w.how === 'error' ? '出错了' : w.impression === undefined ? '印象还在写…' : '这次没留下印象'))}</div>
     <div class="cnt">${cnt}<span class="tog">${open ? '收起' : '展开'}</span></div></button>${open ? wakeBody(w) : ''}</div>`;
 }
 function wakeBody(w) {
@@ -886,7 +892,8 @@ function wakeBody(w) {
   return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
     ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
     ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s) + (s.err && s.k !== 'cmd' ? ` <span class="bad">出错</span>${fold('看输出', s.out)}` : ''), j)).join('')}
-    ${row(w.end, '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · 下次 ${utc(w.next, true)} 醒` : ''}</span>`)}</div>`;
+    ${!w.end ? '<div class="st"><span class="t"></span><span>⏳</span><div class="c"><span class="dim">还醒着…</span></div></div>'
+      : row(w.end, '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · 下次 ${utc(w.next, true)} 醒` : ''}</span>`)}</div>`;
 }
 function stepHtml(s) {
   switch (s.k) {
@@ -939,6 +946,21 @@ function onLogClick(e) {
     openMems.has(id) ? openMems.delete(id) : openMems.add(id);
     row.outerHTML = memHtml(logData.mem.find((x) => x.id === id));
   }
+}
+// 日志开着、它醒着（或最上面那张还没收尾）：每分钟重取一次，只重画最上面那张卡片，展开的输出保持展开
+async function refreshLiveLog() {
+  if (DEMO || !logData || !$('log').classList.contains('open')) return;
+  if (status.state !== 'awake' && !wakesList().some((w) => !w.end)) return;
+  try { await loadLog(); await ensureWakes(wakesShown); } catch { return; }
+  if (logTab !== 'wake') return;
+  const w = wakesList()[0], el = w && $('lbody').querySelector(`.wk[data-id="${CSS.escape(w.id)}"]`);
+  if (!el) return drawLog();
+  const opened = [...el.querySelectorAll('.st')].flatMap((r) => [...r.querySelectorAll('[data-fold]')]
+    .map((b, i) => (b.nextElementSibling.hidden ? null : [r.dataset.s, i])).filter(Boolean));
+  el.outerHTML = wakeCard(w);
+  const card = $('lbody').querySelector(`.wk[data-id="${CSS.escape(w.id)}"]`);
+  for (const [s, i] of opened) card.querySelector(`.st[data-s="${s}"]`)?.querySelectorAll('[data-fold]')[i]?.click();
+  drawOverview();
 }
 async function moreWakes() {                       // 只把更早的接在后面，已展开的卡片不动
   const had = timeline().items.length;
@@ -1079,7 +1101,7 @@ if (window.visualViewport) {
 window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0, 0); });
 
 // 打开着的时候每分钟刷新一次；切回来时马上刷新
-setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh(); }, 60 * 1000);
+setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh().then(refreshLiveLog); }, 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) refresh(false, true); });   // 切回来整份对一次
 
 // ---------- 假数据（#demo）----------
@@ -1111,6 +1133,8 @@ function demoLog() {
   const w1 = t(2), w2 = t(8), w3 = t(30);
   dayCache[day] = {
     w: [
+      { id: id(t(0.4)), start: t(0.4), woke: { unread: 2 }, live: true,
+        steps: [{ at: s(0.4, 20), k: 'read', path: 'core.md' }, { at: s(0.4, 60), k: 'say', text: '演示：还醒着的这次，每分钟会多几步。' }] },
       { id: id(w3), start: w3, end: s(30, 50), turns: 6, used: { five_hour: 5, seven_day: 0 }, next: t(27), how: 'self',
         woke: { unread: 1 }, impression: { id: 'm0', weight: 4, gist: '演示：第一次醒来', keys: ['演示'], text: '演示：第一次醒来留下的印象。' },
         steps: [{ at: s(30, 5), k: 'read', path: 'seed.md' }, { at: s(30, 20), k: 'msg', text: demoMessages().find((m) => m.who === OWNER).body },
