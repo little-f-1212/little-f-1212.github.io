@@ -902,7 +902,7 @@ function stepHtml(s) {
     case 'search': return `搜「${esc(s.q)}」${fold('看结果', s.out)}`;
     case 'recall': return `回想「${esc(s.q)}」：${s.ids?.length ? '想起 ' + memLinks(s.ids) : '没想起什么'}`;
     case 'assoc': return `冒出来 ${memLinks(s.ids)}${s.text ? `<div class="dim">${esc(s.text)}</div>` : ''}`;
-    case 'msg': return `留言：${esc(s.text.length > 60 ? s.text.slice(0, 60) + '…' : s.text)} <button class="lk" data-chat>去聊天</button>`;
+    case 'msg': return `留言：${esc(s.text.length > 60 ? s.text.slice(0, 60) + '…' : s.text)}`;
     case 'react': return '给你的留言点了 👀';
     case 'private': return `<span class="dim">${{ 写: `写了 ${s.n || 1} 篇私密笔记`, 读: `读了 ${s.n || 1} 篇私密笔记`, 列: '看了私密笔记的目录' }[s.op] || '用了一下私密笔记的锁'}</span>`;
     case 'notice': return `<span class="dim">${esc(s.text)}</span>`;
@@ -929,10 +929,7 @@ function onLogClick(e) {
     pre.hidden = !pre.hidden; b.textContent = pre.hidden ? b.dataset.fold : '收起';
   } else if (at('[data-mem]')) showMem(at('[data-mem]').dataset.mem);
   else if (at('[data-wake]')) showWake(at('[data-wake]').dataset.wake);
-  else if (at('[data-chat]')) {
-    const w = wakesList().find((x) => x.id === at('.wk').dataset.id);
-    goChat(w.steps[+at('.st').dataset.s].text);
-  } else if (at('#moreWakes')) moreWakes();
+  else if (at('#moreWakes')) moreWakes();
   else if (at('.wh')) {
     const card = at('.wk'), id = card.dataset.id;
     openWakes.has(id) ? openWakes.delete(id) : openWakes.add(id);
@@ -972,12 +969,6 @@ async function showWake(id) {                       // 一直取到那一天，�
   if (i < 0) { toast('找不到那次醒来'); return; }
   logTab = 'wake'; wakesShown = Math.max(wakesShown, i + 1); openWakes.add(id); drawLog();
   flashIn(`.wk[data-id="${CSS.escape(id)}"]`);
-}
-function goChat(text) {                             // 按开头的字找到聊天里那条
-  const head = text.trim().slice(0, 40), m = msgs.find((x) => x.who === OWNER && x.body.trim().startsWith(head));
-  if (!m) { toast('这条在更早的聊天里，用右上角搜索找'); return; }
-  $('log').classList.remove('open'); closeProfile();
-  jumpTo(m.id);
 }
 
 // ---------- 搜聊天记录 ----------
