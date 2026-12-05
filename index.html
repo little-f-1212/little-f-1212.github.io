@@ -355,8 +355,13 @@ const stateText = (all) => {
   const bad = !t.length ? '' : all ? t.map((x) => `<div class="bad">${esc(x)}</div>`).join('')
     : ` · <span class="bad">${esc(t[0])}${t.length > 1 ? ` 等 ${t.length} 条` : ''}</span>`;
   return (status.state === 'awake' ? `<span class="on">醒着</span> · ${utc(status.since)} 起`
-    : status.state === 'asleep' ? `睡着${status.next ? ` · 预计 ${utc(status.next, true)} 醒` : ''}` : '还没醒过') + bad;
+    : status.state === 'asleep' ? `睡着${status.next ? ` · ${countdown(status.next)}` : ''}` : '还没醒过') + bad;
 };
+function countdown(iso) {                           // 离醒还有多久；页面每分钟刷新时跟着重画，不另开计时器
+  const m = Math.ceil((Date.parse(iso) - Date.now()) / 60e3);
+  if (m <= 1) return '马上醒';                      // 闹钟到了，等房子下一次检查（最多 5 分钟）
+  return `${m >= 60 ? `${Math.floor(m / 60)} 小时 ` : ''}${m % 60 ? `${m % 60} 分` : ''}后醒`.replace('小时 后', '小时后');
+}
 const avatarSrc = () => status.state === 'awake' || status.state === 'never' || !status.state ? 'avatar.png' : 'avatar-sleep.png';
 
 // 它的 GitHub 资料：名字、签名。它想改，改自己的 GitHub 资料就行
