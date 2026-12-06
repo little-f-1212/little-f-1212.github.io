@@ -10,12 +10,8 @@ const 长 = (x, y) => Math.hypot(x, y);
 const 单位 = (x, y) => { const n = Math.hypot(x, y); return n > 1e-6 ? [x / n, y / n] : [0, 0]; };
 const 转 = ([x, y], a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) + y * Math.cos(a)];
 
-function 堵(x, y, 看到, r = 规则.半径 + 0.05) {
-  if (x < r || y < r || x > 规则.宽 - r || y > 规则.高 - r) return true;
-  return 地图.石.some(([x1, y1, x2, y2]) => {
-    const dx = x - Math.max(x1, Math.min(x, x2)), dy = y - Math.max(y1, Math.min(y, y2));
-    return dx * dx + dy * dy < r * r;
-  });
+function 堵(x, y, 看到, r = 规则.半径 + 0.05) {            // 只有地图边
+  return x < r || y < r || x > 规则.宽 - r || y > 规则.高 - r;
 }
 
 // 想往 d 走，前面堵了就左右偏着找条路
@@ -28,14 +24,6 @@ function 绕开(p, d, 看到) {
   return [0, 0];
 }
 
-// 雪球从 a 飞到 b 中间有没有石头
-function 挡着(a, b, 看到) {
-  for (let k = 1; k < 20; k++) {
-    const x = a.x + (b.x - a.x) * k / 20, y = a.y + (b.y - a.y) * k / 20;
-    if (堵(x, y, 看到, 规则.球.半径)) return true;
-  }
-  return false;
-}
 
 function 出手(看到) {
   const R = 规则, t = 看到.刻, 迟 = (R.影子.延迟 + 1) / R.每秒;
@@ -98,10 +86,10 @@ function 出手(看到) {
         const tf = 长(目.x - 我.x, 目.y - 我.y) / R.球.速度;
         目 = { x: 敌现.x + 敌速[0] * tf * 赌, y: 敌现.y + 敌速[1] * tf * 赌 };
       }
-      if (长(目.x - 我.x, 目.y - 我.y) < R.球.射程 - 0.5 && !挡着(我, 目, 看到)) { 放 = '球'; 朝 = [目.x - 我.x, 目.y - 我.y]; }
+      if (长(目.x - 我.x, 目.y - 我.y) < R.球.射程 - 0.5) { 放 = '球'; 朝 = [目.x - 我.x, 目.y - 我.y]; }
     } else if (敌记 && t - 敌记.刻 < 50 && Math.random() < 0.25) {
       const 目 = { x: 敌记.x + (Math.random() - 0.5) * 1.5, y: 敌记.y + (Math.random() - 0.5) * 1.5 };
-      if (长(目.x - 我.x, 目.y - 我.y) < R.球.射程 - 0.5 && !挡着(我, 目, 看到)) { 放 = '球'; 朝 = [目.x - 我.x, 目.y - 我.y]; }
+      if (长(目.x - 我.x, 目.y - 我.y) < R.球.射程 - 0.5) { 放 = '球'; 朝 = [目.x - 我.x, 目.y - 我.y]; }
     }
   }
   我走 = 走;

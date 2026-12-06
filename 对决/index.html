@@ -231,7 +231,6 @@ function 条(x, y, w, 值, 色, 字) {
 function 绘(α) {
   g.fillStyle = '#1d2633'; g.fillRect(0, 0, 宽, 高);
   方(0, 0, R.宽, R.高, '#e9f0f7');
-  for (const [x1, y1, x2, y2] of M.石) 方(x1, y1, x2, y2, '#7f8b98', 0.4);
   if (!局) { for (const [x1, y1, x2, y2] of M.草) 方(x1, y1, x2, y2, 'rgba(46,110,70,.85)', 0.6); return; }
   const s = 局.s, 我位 = 局.人位, 看到 = 对决.看(s, 我位), 前 = 局.前;
   const 插 = (i, x, y) => 前 && 前[i] ? [前[i][0] + (x - 前[i][0]) * α, 前[i][1] + (y - 前[i][1]) * α] : [x, y];

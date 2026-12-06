@@ -16,7 +16,6 @@
     影子: { 延迟: 3, 每几刻: 4 },
   };
   const 地图 = {
-    石: [[10, 3, 12, 6], [20, 12, 22, 15], [10, 12, 12, 15], [20, 3, 22, 6]],     // [x1, y1, x2, y2]
     草: [[14, 0.6, 18, 4], [14, 14, 18, 17.4], [5.5, 7, 7.5, 11], [24.5, 7, 26.5, 11]],
     出生: [[4, 9], [28, 9]],
   };
@@ -30,14 +29,8 @@
     };
   }
 
-  const 在框里 = (x, y, r, [x1, y1, x2, y2]) => {
-    const dx = x - Math.max(x1, Math.min(x, x2)), dy = y - Math.max(y1, Math.min(y, y2));
-    return dx * dx + dy * dy < r * r;
-  };
-  function 碰(s, x, y, r) {
-    if (x < r || y < r || x > 规则.宽 - r || y > 规则.高 - r) return true;
-    for (const b of 地图.石) if (在框里(x, y, r, b)) return true;
-    return false;
+  function 碰(s, x, y, r) {             // 只有地图边
+    return x < r || y < r || x > 规则.宽 - r || y > 规则.高 - r;
   }
   function 在草里(x, y) {
     for (let i = 0; i < 地图.草.length; i++) {
@@ -83,7 +76,7 @@
       const v = R.速度 / R.每秒;
       挪(s, p, 走[0] * v, 走[1] * v);
     });
-    // 雪球：每刻分 2 小步走，碰到人、石头、边就没了
+    // 雪球：每刻分 2 小步走，碰到人、边就没了
     const 留 = [];
     球: for (const b of s.球) {
       for (let k = 0; k < 2; k++) {
@@ -94,7 +87,6 @@
           continue 球;
         }
         if (b.剩 <= 0 || b.x < 0 || b.y < 0 || b.x > R.宽 || b.y > R.高) continue 球;
-        if (地图.石.some(r => 在框里(b.x, b.y, R.球.半径, r))) continue 球;
       }
       留.push(b);
     }
