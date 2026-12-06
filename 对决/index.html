@@ -64,10 +64,12 @@ const 屏 = (x, y) => [偏x + x * 比, 偏y + y * 比];
 // 影子在同一个画面上同时定它的（你看不到它选了什么）。
 // 走：点地图上想去的地方（一拍最多走 4.5 格，虚线圈是走得到的范围），点自己 = 站着不动。
 // 球：这一拍一开始就扔，照样走。重：这一拍站住，半拍后扔出重球（伤害 3 倍）。
-// 「球」「重」点一下是自动瞄准（按对面上一拍的走法往前算），按住拖一下自己定方向，再点一下取消。
-// 电脑：左键点地图 = 去那；右键点地图 = 往那扔；J 球 / K 重球（自动瞄准）；WASD 也能定方向；空格或回车 = 走。
+// 「球」「重」点一下是自动瞄准（按对面上一拍的走法往前算），再点一下取消。
+// 按住拖是微调：从现在的方向（没选过就从自动瞄准）接着转，瞄准线跟着手指走，松手留在那；不满意再按住接着调。
+// 电脑：左键点地图 = 去那；右键点地图 = 往那扔（按住拖着可以改）；J 球 / K 重球（自动瞄准）；WASD 也能定方向；空格或回车 = 走。
 const 计划 = { 去: null, 放: null, 瞄: null };   // 去：地图上的点 / null 站着；瞄：null 自动 / {方向: [dx, dy]} / {点: [x, y]}
-const 拖 = { id: null, 技: null, x: 0, y: 0, dx: 0, dy: 0 };
+const 拖 = { id: null, 技: null, x: 0, y: 0, 基: [0, 0], 动: false };   // 基：按下时的方向（拉长到 微调长 像素）
+const 微调长 = 110;                               // 越长，手指挪一点方向转得越少
 let 点地图 = null;                               // 正在按着地图选去处的那根手指
 const 键位 = () => {                             // 右边一栏：下面 球，上面 重；左边：走
   const s = Math.min(1, 高 / 390), 底边 = 高 - 安.下, 右 = 宽 - 安.右 - 60, 左 = 安.左 + 60;
@@ -122,19 +124,32 @@ const 地图点 = (cx, cy) => [(cx - 偏x) / 比, (cy - 偏y) / 比];
     const b = 键[k];
     if (Math.hypot(e.clientX - b.x, e.clientY - b.y) > b.r * 1.25) continue;
     if (k === '走') { 走这拍(); return; }
-    if (拖.id === null) Object.assign(拖, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, dx: 0, dy: 0 });
+    if (拖.id === null) {
+      const 朝 = (计划.放 ? 计划朝() : 自动朝(k)) || [0, 0], n = Math.hypot(朝[0], 朝[1]);
+      Object.assign(拖, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, 基: n > 1e-6 ? [朝[0] / n * 微调长, 朝[1] / n * 微调长] : [0, 0], 动: false });
+    }
     return;
   }
   if (点地图 === null) { 点地图 = e.pointerId; 定去处(mx, my); }
 });
 画.addEventListener('pointermove', e => {
-  if (e.pointerId === 点地图 && 能定()) 定去处(...地图点(e.clientX, e.clientY));
-  if (e.pointerId === 拖.id) { 拖.dx = e.clientX - 拖.x; 拖.dy = e.clientY - 拖.y; }
+  if (!能定()) return;
+  if (e.pointerType === 'mouse') {                // 电脑：按着左键拖 = 改去处，按着右键拖 = 改扔的点
+    if (e.buttons & 1) 定去处(...地图点(e.clientX, e.clientY));
+    if (e.buttons & 2 && 计划.瞄 && 计划.瞄.点) 计划.瞄.点 = 地图点(e.clientX, e.clientY);
+    return;
+  }
+  if (e.pointerId === 点地图) 定去处(...地图点(e.clientX, e.clientY));
+  if (e.pointerId === 拖.id) {                    // 微调：按下时的方向 + 手指挪的，瞄准线实时跟着
+    const dx = e.clientX - 拖.x, dy = e.clientY - 拖.y;
+    if (!拖.动 && Math.hypot(dx, dy) < 8) return;
+    拖.动 = true; 计划.放 = 拖.技; 计划.瞄 = { 方向: [拖.基[0] + dx, 拖.基[1] + dy] };
+  }
 });
 function 松(e) {
   if (e.pointerId === 点地图) 点地图 = null;
   if (e.pointerId === 拖.id) {
-    if (能定()) 排(拖.技, Math.hypot(拖.dx, 拖.dy) > 14 ? { 方向: [拖.dx, 拖.dy] } : null);
+    if (能定() && !拖.动) 排(拖.技, null);         // 没拖 = 点一下：选上自动瞄准 / 取消
     拖.id = null;
   }
 }
@@ -386,7 +401,7 @@ function 首页() {
     不用抢时间，比的是猜对面这一拍往哪走。<br>
     一拍里：往一个地方走（最多 4.5 格，虚线圈是走得到的范围；红圈是他走得到的范围，红线是他上一拍走的路），可以顺手扔一个球；或者选「重」站住，半拍后扔出重球，伤害 3 倍。<br>
     钻进草丛对面就看不见你，在草里扔雪球也不会暴露。</p>
-    <p class="小">${触屏 ? '点地图上想去的地方（按住拖动可以改，点自己是站着）；右边「球」「重」点一下是自动瞄准，按住拖一下自己定方向，再点取消；左下「走」。横过来玩更好。' : '左键点地图 = 去那（点自己 = 站着）；右键点地图 = 往那扔；J 球、K 重球（自动瞄准，再按取消）；WASD 也能定方向；空格或回车 = 走。'}</p>
+    <p class="小">${触屏 ? '点地图上想去的地方（按住拖动可以改，点自己是站着）；右边「球」「重」点一下是自动瞄准，再点取消；按住拖是微调方向（瞄准线跟着手指走，松手留住，再按住接着调）；左下「走」。横过来玩更好。' : '左键点地图 = 去那（点自己 = 站着）；右键点地图 = 往那扔（按住拖着改）；J 球、K 重球（自动瞄准，再按取消）；WASD 也能定方向；空格或回车 = 走。'}</p>
     <p>对手 <select id="选">${对手们.map((x, i) => `<option value="${i}">${x.名}</option>`).join('')}</select></p>
     <p class="小" id="绩">${战绩文字(对手们[0].名)}</p>
     <button onclick="开场(对手们[document.getElementById('选').value])">开打</button>`;
