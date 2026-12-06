@@ -52,7 +52,7 @@ function 量() {
   const d = devicePixelRatio || 1, cs = getComputedStyle(document.getElementById('安全'));
   宽 = innerWidth; 高 = innerHeight;
   安 = { 左: parseFloat(cs.paddingLeft) || 0, 右: parseFloat(cs.paddingRight) || 0, 下: parseFloat(cs.paddingBottom) || 0 };
-  const 侧 = 触屏 ? 120 + Math.max(安.左, 安.右) : 0;     // 触屏：两边留给摇杆和技能键
+  const 侧 = 触屏 ? 120 + Math.max(安.左, 安.右) : 0;     // 触屏：两边留给「走」和「球」「重」
   画.width = 宽 * d; 画.height = 高 * d; g.setTransform(d, 0, 0, d, 0, 0);
   比 = Math.min((宽 - 2 * 侧) / R.宽, (高 - 顶 - 底) / R.高);
   偏x = (宽 - R.宽 * 比) / 2; 偏y = 顶 + (高 - 顶 - 底 - R.高 * 比) / 2;
@@ -60,80 +60,81 @@ function 量() {
 addEventListener('resize', 量); 量();
 const 屏 = (x, y) => [偏x + x * 比, 偏y + y * 比];
 
-// ---------- 操作（节拍制）：摇杆 / WASD 定方向，球、重键排下一拍要不要扔 ----------
-// 每一拍的拍点，读一次你此刻的方向和排好的扔法，跟影子的决定同时生效，管一整拍。
-// 球：拍点一到就扔，照样走。重：这一拍站住，半拍后扔出重球（伤害 3 倍）。
-// 点一下键是自动瞄准（按对面现在的走法往前算）；按住键拖一下是自己定方向；再点一下取消。
-// 电脑：J 球、K 重球（自动瞄准）；鼠标左键点地图 = 往那个点扔球，右键 = 往那个点扔重球。
-const 杆 = { id: null, x: 0, y: 0, dx: 0, dy: 0 };
-const 计划 = { 放: null, 瞄: null };          // 瞄：null 自动 / {方向: [dx, dy]} / {点: [x, y]}
+// ---------- 操作（同时回合制）：每拍停住，你定好这一拍怎么走、扔不扔，按「走」双方同时播 1 秒 ----------
+// 影子在同一个画面上同时定它的（你看不到它选了什么）。
+// 走：点地图上想去的地方（一拍最多走 4.5 格，虚线圈是走得到的范围），点自己 = 站着不动。
+// 球：这一拍一开始就扔，照样走。重：这一拍站住，半拍后扔出重球（伤害 3 倍）。
+// 「球」「重」点一下是自动瞄准（按对面上一拍的走法往前算），按住拖一下自己定方向，再点一下取消。
+// 电脑：左键点地图 = 去那；右键点地图 = 往那扔；J 球 / K 重球（自动瞄准）；WASD 也能定方向；空格或回车 = 走。
+const 计划 = { 去: null, 放: null, 瞄: null };   // 去：地图上的点 / null 站着；瞄：null 自动 / {方向: [dx, dy]} / {点: [x, y]}
 const 拖 = { id: null, 技: null, x: 0, y: 0, dx: 0, dy: 0 };
-const 键位 = () => {                        // 右边那一栏：下面 球，上面 重
-  const s = Math.min(1, 高 / 390), x = 宽 - 安.右 - 60, 底边 = 高 - 安.下;
-  return { 球: { x, y: 底边 - 70 * s, r: 44 * s }, 重球: { x, y: 底边 - 175 * s, r: 34 * s } };
+let 点地图 = null;                               // 正在按着地图选去处的那根手指
+const 键位 = () => {                             // 右边一栏：下面 球，上面 重；左边：走
+  const s = Math.min(1, 高 / 390), 底边 = 高 - 安.下, 右 = 宽 - 安.右 - 60, 左 = 安.左 + 60;
+  return { 球: { x: 右, y: 底边 - 70 * s, r: 44 * s }, 重球: { x: 右, y: 底边 - 175 * s, r: 34 * s }, 走: { x: 左, y: 底边 - 80 * s, r: 48 * s } };
 };
+const 我 = () => 局.s.人[局.人位];
+const 能定 = () => 局 && !局.播 && !局.要播 && !局.s.结果 && 面板.classList.contains('隐');
 function 排(技, 瞄) {
   if (计划.放 === 技 && !瞄) { 计划.放 = null; 计划.瞄 = null; return; }   // 再点一下取消
   计划.放 = 技; 计划.瞄 = 瞄 || null;
 }
-// 自动瞄准：对面接着现在这样走，雪球（重球晚半拍出手）正好撞上的方向；看不见就朝他最后出现的地方
-function 自动朝(技, 从) {
-  const s = 局 && 局.s; if (!s) return null;
-  const 我 = 从 || s.人[局.人位], 末 = 局.敌记;
-  if (!末 || s.刻 - 末.刻 > 3 * R.每秒) return s.人[局.人位].朝.slice();
-  const 看得见 = 末.刻 === s.刻, v = 看得见 ? 末.速 : [0, 0], t0 = 技 === '重球' ? R.瞄.满 : 0;
+function 定去处(x, y) {
+  const p = 我();
+  计划.去 = Math.hypot(x - p.x, y - p.y) < 0.9 ? null : [x, y];          // 点自己 = 站着
+}
+// 这一拍往哪走（长度 ≤1）：朝去处，够不着就全速
+function 走向() {
+  if (!计划.去 || 计划.放 === '重球') return [0, 0];
+  const p = 我(), dx = 计划.去[0] - p.x, dy = 计划.去[1] - p.y, n = Math.hypot(dx, dy) / R.速度;
+  return n > 1 ? [dx / R.速度 / n, dy / R.速度 / n] : [dx / R.速度, dy / R.速度];
+}
+// 自动瞄准：对面接着上一拍末尾那样走，雪球（重球晚半拍出手）正好撞上的方向；看不见就朝他最后出现的地方
+function 自动朝(技) {
+  const s = 局.s, p = 我(), 末 = 局.敌记;
+  if (!末 || s.刻 - 末.刻 > 3 * R.每秒) return p.朝.slice();
+  const v = 末.刻 === s.刻 ? 末.速 : [0, 0], t0 = 技 === '重球' ? R.瞄.满 : 0;
   const 位 = t => [末.x + v[0] * t, 末.y + v[1] * t];
   let t = 0;
-  for (let k = 0; k < 5; k++) { const [x, y] = 位(t0 + t); t = Math.hypot(x - 我.x, y - 我.y) / R.球.速度; }
+  for (let k = 0; k < 5; k++) { const [x, y] = 位(t0 + t); t = Math.hypot(x - p.x, y - p.y) / R.球.速度; }
   const [x, y] = 位(t0 + t);
-  return [x - 我.x, y - 我.y];
+  return [x - p.x, y - p.y];
 }
-function 计划朝(从) {
+function 计划朝() {
   if (!计划.放) return null;
+  const p = 我();
   if (计划.瞄 && 计划.瞄.方向) return 计划.瞄.方向;
-  if (计划.瞄 && 计划.瞄.点) return [计划.瞄.点[0] - 从.x, 计划.瞄.点[1] - 从.y];
-  return 自动朝(计划.放, 从);
-}
-function 现在方向() {
-  if (杆.id !== null) {
-    const 满 = Math.min(宽, 高) / 400 * 55, n = Math.hypot(杆.dx, 杆.dy);
-    return n < 6 ? [0, 0] : [杆.dx / Math.max(n, 满), 杆.dy / Math.max(n, 满)];
-  }
-  const h = (按着.has('d') || 按着.has('arrowright')) - (按着.has('a') || 按着.has('arrowleft'));
-  const v = (按着.has('s') || 按着.has('arrowdown')) - (按着.has('w') || 按着.has('arrowup'));
-  return [h, v];
-}
-// 拍点：把你此刻的方向和排好的扔法定下来，排的扔法用掉
-function 你的决定() {
-  const 我 = 局.s.人[局.人位];
-  const A = 对决.决定({ 走: 现在方向(), 放: 计划.放, 朝: 计划朝(我) });
-  计划.放 = null; 计划.瞄 = null;
-  return A;
+  if (计划.瞄 && 计划.瞄.点) return [计划.瞄.点[0] - p.x, 计划.瞄.点[1] - p.y];
+  return 自动朝(计划.放);
 }
 const 地图点 = (cx, cy) => [(cx - 偏x) / 比, (cy - 偏y) / 比];
 画.addEventListener('pointerdown', e => {
   e.preventDefault();
+  if (!能定()) return;
+  const [mx, my] = 地图点(e.clientX, e.clientY);
   if (e.pointerType === 'mouse') {
-    if (e.button === 0 || e.button === 2) 排(e.button === 0 ? '球' : '重球', { 点: 地图点(e.clientX, e.clientY) });
+    if (e.button === 0) 定去处(mx, my);
+    if (e.button === 2) { 计划.放 = 计划.放 || '球'; 计划.瞄 = { 点: [mx, my] }; }
     return;
   }
   const 键 = 键位();
   for (const k in 键) {
     const b = 键[k];
-    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r * 1.25 && 拖.id === null) {
-      Object.assign(拖, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }); return;
-    }
+    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) > b.r * 1.25) continue;
+    if (k === '走') { 走这拍(); return; }
+    if (拖.id === null) Object.assign(拖, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, dx: 0, dy: 0 });
+    return;
   }
-  if (e.clientX < 宽 * 0.55 && 杆.id === null) Object.assign(杆, { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 });
+  if (点地图 === null) { 点地图 = e.pointerId; 定去处(mx, my); }
 });
 画.addEventListener('pointermove', e => {
-  if (e.pointerId === 杆.id) { 杆.dx = e.clientX - 杆.x; 杆.dy = e.clientY - 杆.y; }
+  if (e.pointerId === 点地图 && 能定()) 定去处(...地图点(e.clientX, e.clientY));
   if (e.pointerId === 拖.id) { 拖.dx = e.clientX - 拖.x; 拖.dy = e.clientY - 拖.y; }
 });
 function 松(e) {
-  if (e.pointerId === 杆.id) { 杆.id = null; 杆.dx = 杆.dy = 0; }
+  if (e.pointerId === 点地图) 点地图 = null;
   if (e.pointerId === 拖.id) {
-    排(拖.技, Math.hypot(拖.dx, 拖.dy) > 14 ? { 方向: [拖.dx, 拖.dy] } : null);
+    if (能定()) 排(拖.技, Math.hypot(拖.dx, 拖.dy) > 14 ? { 方向: [拖.dx, 拖.dy] } : null);
     拖.id = null;
   }
 }
@@ -143,8 +144,16 @@ function 松(e) {
 const 按着 = new Set();
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase(); 按着.add(k);
-  if (!e.repeat && (k === 'j' || k === 'k')) 排(k === 'j' ? '球' : '重球', null);
-  if (k === 'j' || k === 'k' || k.startsWith('arrow') || k === ' ') e.preventDefault();
+  if (k.startsWith('arrow') || k === ' ' || k === 'j' || k === 'k') e.preventDefault();
+  if (!能定() || e.repeat) return;
+  if (k === 'j' || k === 'k') 排(k === 'j' ? '球' : '重球', null);
+  if (k === ' ' || k === 'enter') 走这拍();
+  const h = (按着.has('d') || 按着.has('arrowright')) - (按着.has('a') || 按着.has('arrowleft'));
+  const v = (按着.has('s') || 按着.has('arrowdown')) - (按着.has('w') || 按着.has('arrowup'));
+  if ('wasd'.includes(k) && k.length === 1 || k.startsWith('arrow')) {
+    const n = Math.hypot(h, v), p = 我();
+    计划.去 = n ? [p.x + h / n * R.速度, p.y + v / n * R.速度] : null;
+  }
 });
 addEventListener('keyup', e => 按着.delete(e.key.toLowerCase()));
 
@@ -173,35 +182,46 @@ async function 开场(对手) {
 function 开局() {
   const k = 场.局.length, 人位 = k % 2;               // 第 2 局换到右边
   if (局 && 局.影) 局.影.terminate();
-  局 = { s: 对决.新局(), 人位, 影位: 1 - 人位, 敌记: null, 影: 新影子(场.码), 过程: [], A: [{}, {}], 等: null, 拍们: [], 前: null, 闪: [0, 0], 倒数: 3 * R.每秒, 停: false };
-  局.影.onmessage = e => { if (局.等 && e.data.刻 === 局.等.刻) 局.等.影 = 对决.决定(e.data.操作); };
-  计划.放 = null; 计划.瞄 = null;
+  局 = { s: 对决.新局(), 人位, 影位: 1 - 人位, 敌记: null, 敌迹: [], 这拍迹: [], 影: 新影子(场.码), 过程: [], A: [{}, {}],
+         播: false, 要播: 0, 影回: null, 拍号: -1, 拍们: [], 前: null, 闪: [0, 0], 停: false };
+  局.影.onmessage = e => { if (e.data.刻 === 局.拍号) { 局.影回 = 对决.决定(e.data.操作); 开播(); } };
   面板.classList.add('隐');
+  开拍();
+}
+// 停住、轮到双方定这一拍：把画面给影子（它马上定好，你看不到），等你按「走」
+function 开拍() {
+  const L = 局, s = L.s;
+  L.播 = false; L.要播 = 0; L.影回 = null; L.拍号 = s.刻; L.前 = null; L.闪 = [0, 0]; 累 = 0;
+  L.敌迹 = L.这拍迹; L.这拍迹 = [];
+  计划.去 = null; 计划.放 = null; 计划.瞄 = null;
+  L.影.postMessage({ 刻: s.刻, 看到: 对决.看(s, L.影位), 过程: L.过程.splice(0) });
+}
+// 你按了「走」：你的决定定死，影子的也到了就开始播
+function 走这拍() {
+  if (!能定()) return;
+  局.人A = 对决.决定({ 走: 走向(), 放: 计划.放, 朝: 计划朝() });
+  局.要播 = performance.now();
+  开播();
+}
+function 开播() {
+  const L = 局;
+  if (!L.要播 || !L.影回) return;
+  L.A = L.人位 === 0 ? [L.人A, L.影回] : [L.影回, L.人A];
+  L.拍们.push(L.A); L.要播 = 0; L.播 = true;
   上次 = performance.now(); 累 = 0;
 }
-// 走一刻。拍点上要等影子的决定（一般几毫秒），没回来就返回 false，下一帧再来（最多等 0.3 秒，不回就当它站着不动）
+// 播一刻；播满一拍就停下来轮到下一拍
 function 一刻() {
   const L = 局, s = L.s, k = s.刻 % R.拍;
-  if (L.倒数 > 0) { L.倒数--; return true; }
-  if (k === 0) {
-    if (!L.等) {
-      L.等 = { 刻: s.刻, 人: 你的决定(), 影: null, 起: performance.now() };     // 你的决定在这一刻定死
-      L.影.postMessage({ 刻: s.刻, 看到: 对决.看(s, L.影位), 过程: L.过程.splice(0) });
-    }
-    if (!L.等.影 && performance.now() - L.等.起 < 300) return false;
-    const 影 = L.等.影 || 对决.决定({});
-    L.A = L.人位 === 0 ? [L.等.人, 影] : [影, L.等.人];
-    L.拍们.push(L.A); L.等 = null;
-  }
   L.前 = s.人.map(p => [p.x, p.y]).concat(s.球.map(b => [b.x, b.y]));
   对决.步(s, L.A.map(a => 对决.拍里(a, k)));
   L.过程.push(对决.看(s, L.影位));
-  const 敌 = 对决.看(s, L.人位).敌;                     // 你最后看到他在哪、怎么走（给自动瞄准用）
-  if (敌) L.敌记 = { 刻: s.刻, x: 敌.x, y: 敌.y, 速: 敌.速 };
+  const 敌 = 对决.看(s, L.人位).敌;                     // 你看到他在哪、怎么走（画他上一拍的路、自动瞄准用）
+  if (敌) { L.敌记 = { 刻: s.刻, x: 敌.x, y: 敌.y, 速: 敌.速 }; L.这拍迹.push([敌.x, 敌.y]); }
   for (const [k2, i] of s.事) if (k2 === '中' || k2 === '重中') L.闪[1 - i] = k2 === '中' ? 4 : 8;
   L.闪 = L.闪.map(x => Math.max(0, x - 1));
-  if (s.结果) 局完();
-  return true;
+  if (s.结果) { 局完(); return; }
+  if (s.刻 % R.拍 === 0) 开拍();
 }
 function 局完() {
   const s = 局.s, 胜 = s.结果.胜;
@@ -223,25 +243,28 @@ function 局完() {
 }
 function 再来() { 开场(对手们.find(x => x.名 === 场.对手)); }
 
-// ---------- 循环：固定 20 刻/秒，画面插值 ----------
+// ---------- 循环：播的时候固定 20 刻/秒，画面插值；停着的时候不走 ----------
 let 上次 = performance.now(), 累 = 0;
 function 帧(now) {
   requestAnimationFrame(帧);
   if (局 && !局.s.结果 && !局.停 && 面板.classList.contains('隐')) {
-    累 += Math.min(250, now - 上次);
-    while (累 >= 1000 / R.每秒) { if (!一刻()) { 累 = 1000 / R.每秒; break; } 累 -= 1000 / R.每秒; if (局.s.结果) break; }
+    if (局.要播 && now - 局.要播 > 1000) { 局.影回 = 对决.决定({}); 开播(); }   // 影子 1 秒还没定好：当它站着
+    if (局.播) {
+      累 += Math.min(250, now - 上次);
+      while (局.播 && 累 >= 1000 / R.每秒) { 累 -= 1000 / R.每秒; 一刻(); if (局.s.结果) break; }
+    }
   }
   上次 = now;
-  绘(累 / (1000 / R.每秒));
+  绘(局 && 局.播 ? 累 / (1000 / R.每秒) : 1);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && 局 && !局.s.结果 && 面板.classList.contains('隐')) {
+  if (document.hidden && 局 && 局.播 && !局.s.结果 && 面板.classList.contains('隐')) {   // 停着等你时不用暂停
     局.停 = true;
     卡.innerHTML = '<h1>暂停</h1><button onclick="继续()">继续</button>';
     面板.classList.remove('隐');
   }
 });
-function 继续() { 局.停 = false; 面板.classList.add('隐'); 上次 = performance.now(); 累 = 0; }
+function 继续() { 局.停 = false; 面板.classList.add('隐'); 上次 = performance.now(); }
 
 // ---------- 画 ----------
 function 方(x1, y1, x2, y2, 色, 圆 = 0) {
@@ -288,21 +311,34 @@ function 绘(α) {
     const [x, y] = 插(2 + k, b.x, b.y);
     圆(x, y, R.球.半径 + 0.06, b.伤 > R.球.伤害 ? '#ff8c28' : b.谁 === 我位 ? '#9cc3ff' : '#f2a49c'); 圆(x, y, R.球.半径, b.伤 > R.球.伤害 ? '#ffe2c4' : '#fff');
   });
-  // 下一拍预览：虚线是下一拍会走到哪（排了重球就站着），彩线是排好的球往哪扔
-  if (局.倒数 >= 0) {
-    const p = s.人[我位], [px, py] = 插(我位, p.x, p.y);
-    const 重 = 计划.放 === '重球', d = 重 ? [0, 0] : 现在方向();
-    const n = Math.min(1, Math.hypot(d[0], d[1])), u = n > 0 ? [d[0] / Math.hypot(d[0], d[1]), d[1] / Math.hypot(d[0], d[1])] : [0, 0];
-    const [a, b] = 屏(px, py), [c, e] = 屏(px + u[0] * n * R.速度, py + u[1] * n * R.速度);
-    if (n > 0) {
-      g.setLineDash([4, 5]); g.strokeStyle = 'rgba(59,123,224,.7)'; g.lineWidth = 2;
-      g.beginPath(); g.moveTo(a, b); g.lineTo(c, e); g.stroke(); g.setLineDash([]);
-      g.strokeStyle = 'rgba(59,123,224,.7)'; g.beginPath(); g.arc(c, e, R.半径 * 比, 0, 7); g.stroke();
+  // 停着的时候：两人走得到的范围、对面上一拍走的路、飞着的球这一拍的路、你定的去处和扔的方向
+  if (能定() || 局.要播) {
+    const p = s.人[我位], [a, b] = 屏(p.x, p.y);
+    g.setLineDash([3, 5]); g.lineWidth = 1.5;
+    g.strokeStyle = 'rgba(59,123,224,.45)'; g.beginPath(); g.arc(a, b, R.速度 * 比, 0, 7); g.stroke();
+    if (看到.敌) { const [c, d] = 屏(看到.敌.x, 看到.敌.y); g.strokeStyle = 'rgba(217,72,59,.4)'; g.beginPath(); g.arc(c, d, R.速度 * 比, 0, 7); g.stroke(); }
+    g.setLineDash([]);
+    if (局.敌迹.length > 1) {
+      g.strokeStyle = 'rgba(217,72,59,.5)'; g.lineWidth = 2; g.beginPath();
+      局.敌迹.forEach(([x, y], i) => { const [c, d] = 屏(x, y); i ? g.lineTo(c, d) : g.moveTo(c, d); });
+      g.stroke();
     }
-    const 朝 = 计划朝({ x: px, y: py });
+    for (const q of 看到.球) {
+      const n = Math.hypot(q.vx, q.vy), L = Math.min(n * 1, q.剩), [c, d] = 屏(q.x, q.y), [e, f] = 屏(q.x + q.vx / n * L, q.y + q.vy / n * L);
+      g.strokeStyle = q.我的 ? 'rgba(59,123,224,.35)' : 'rgba(217,72,59,.55)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(c, d); g.lineTo(e, f); g.stroke();
+    }
+    const d = 走向();
+    if (d[0] || d[1]) {
+      const [c, e] = 屏(p.x + d[0] * R.速度, p.y + d[1] * R.速度);
+      g.setLineDash([4, 5]); g.strokeStyle = 'rgba(59,123,224,.85)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(a, b); g.lineTo(c, e); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.arc(c, e, R.半径 * 比, 0, 7); g.stroke();
+    }
+    const 朝 = 计划朝();
     if (朝 && Math.hypot(朝[0], 朝[1]) > 1e-6) {
-      const m = Math.hypot(朝[0], 朝[1]), [f, h] = 屏(px + 朝[0] / m * R.球.射程, py + 朝[1] / m * R.球.射程);
-      g.strokeStyle = 重 ? 'rgba(255,140,40,.85)' : 'rgba(59,123,224,.45)'; g.lineWidth = 重 ? 3 : 2; g.lineCap = 'round';
+      const 重 = 计划.放 === '重球', m = Math.hypot(朝[0], 朝[1]), [f, h] = 屏(p.x + 朝[0] / m * R.球.射程, p.y + 朝[1] / m * R.球.射程);
+      g.strokeStyle = 重 ? 'rgba(255,140,40,.9)' : 'rgba(59,123,224,.6)'; g.lineWidth = 重 ? 3 : 2; g.lineCap = 'round';
       g.beginPath(); g.moveTo(a, b); g.lineTo(f, h); g.stroke();
       if (计划.瞄 && 计划.瞄.点) { const [q, r] = 屏(...计划.瞄.点); g.beginPath(); g.arc(q, r, 6, 0, 7); g.stroke(); }
     }
@@ -314,32 +350,29 @@ function 绘(α) {
   条(宽 - 10 - w, 8, w, 看到.敌血, '#d9483b', `${场.对手} ${看到.敌血}`);
   g.fillStyle = '#eef4fa'; g.font = '15px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'top';
   g.fillText(`${Math.ceil(看到.剩 / R.每秒)} 秒   ${你} : ${它}`, 宽 / 2, 8);
-  if (局.倒数 > 0) { g.font = 'bold 60px -apple-system, sans-serif'; g.fillStyle = '#3b7be0'; g.fillText(Math.ceil(局.倒数 / R.每秒), 宽 / 2, 高 / 2 - 40); }
-  else {                                              // 拍子：一格一格走满就是下一拍
+  if (局.播) {                                          // 播着：这一拍走到哪了
     const f = ((s.刻 % R.拍) + α) / R.拍, bw = 90, bx = 宽 / 2 - bw / 2;
     g.fillStyle = 'rgba(255,255,255,.15)'; g.fillRect(bx, 28, bw, 5);
-    g.fillStyle = f > 0.8 ? '#ff8c28' : '#9cc3ff'; g.fillRect(bx, 28, bw * f, 5);
+    g.fillStyle = '#9cc3ff'; g.fillRect(bx, 28, bw * f, 5);
+  } else if (能定()) {
+    g.font = '13px -apple-system, sans-serif'; g.fillStyle = '#9cc3ff';
+    g.fillText(触屏 ? '你的回合：选好按「走」' : '你的回合：选好按空格', 宽 / 2, 28);
   }
   g.textAlign = 'left';
-  // 摇杆、技能键
+  // 按键
   if (触屏) {
-    if (杆.id !== null) {
-      g.fillStyle = 'rgba(255,255,255,.18)'; g.beginPath(); g.arc(杆.x, 杆.y, 55, 0, 7); g.fill();
-      const n = Math.hypot(杆.dx, 杆.dy), m = Math.min(n, 55) / (n || 1);
-      g.fillStyle = 'rgba(255,255,255,.45)'; g.beginPath(); g.arc(杆.x + 杆.dx * m, 杆.y + 杆.dy * m, 24, 0, 7); g.fill();
-    }
-    const 键 = 键位();
+    const 键 = 键位(), 可 = 能定();
     for (const k in 键) {
-      const b = 键[k], 排着 = 计划.放 === k;
-      g.fillStyle = 排着 ? (k === '重球' ? 'rgba(255,140,40,.75)' : 'rgba(59,123,224,.7)') : 'rgba(255,255,255,.22)';
+      const b = 键[k], 亮 = k === '走' ? 可 : 计划.放 === k;
+      g.fillStyle = 亮 ? (k === '重球' ? 'rgba(255,140,40,.75)' : k === '走' ? 'rgba(76,175,110,.8)' : 'rgba(59,123,224,.7)') : 'rgba(255,255,255,.22)';
       g.beginPath(); g.arc(b.x, b.y, b.r, 0, 7); g.fill();
       g.fillStyle = '#fff'; g.font = `${Math.round(b.r * 0.55)}px -apple-system, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(k === '重球' ? '重' : '球', b.x, b.y); g.textAlign = 'left';
+      g.fillText(k === '重球' ? '重' : k, b.x, b.y); g.textAlign = 'left';
     }
   } else {
     g.fillStyle = 'rgba(238,244,250,.6)'; g.font = '12px -apple-system, sans-serif'; g.textBaseline = 'bottom';
-    const 排字 = 计划.放 ? `下一拍：${计划.放 === '重球' ? '站住扔重球' : '扔球'}（${计划.瞄 ? '朝你点的地方' : '自动瞄准'}）` : '下一拍：不扔';
-    g.fillText(`WASD 走  J 球 / K 重球（自动瞄准）  左键 / 右键点地图：往那扔球 / 重球    ${排字}`, 10, 高 - 8);
+    const 排字 = 计划.放 ? `${计划.放 === '重球' ? '站住扔重球' : '扔球'}（${计划.瞄 ? '朝你点的地方' : '自动瞄准'}）` : '不扔';
+    g.fillText(`左键点地图 = 去那（点自己 = 站着）  右键 = 往那扔  J 球 / K 重球  WASD 定方向  空格 / 回车 = 走      这一拍：${排字}`, 10, 高 - 8);
   }
 }
 
@@ -349,11 +382,11 @@ function 首页() {
   局 = null;
   卡.innerHTML = `<h1>雪地对决</h1>
     <p class="小">1v1，三局两胜。打空对面的血就赢一局；90 秒到了比谁血多。<br>
-    <b>节拍制</b>：每 1 秒一拍（顶上那条走满就是一拍），拍点到了你和影子的决定同时生效，管一整拍。
-    谁手快、谁算得快都没用，比的是猜对面这一拍往哪走。<br>
-    一拍里：往一个方向走（虚线是会走到哪），可以顺手扔一个球；或者按「重」站住瞄准，半拍后扔出重球，伤害 3 倍。<br>
+    <b>同时回合制</b>：每 1 秒一拍。每拍画面停住，你定好这一拍怎么走、扔不扔，按「走」；影子在同一个画面上同时定好它的（你看不到），双方一起播 1 秒，再停。
+    不用抢时间，比的是猜对面这一拍往哪走。<br>
+    一拍里：往一个地方走（最多 4.5 格，虚线圈是走得到的范围；红圈是他走得到的范围，红线是他上一拍走的路），可以顺手扔一个球；或者选「重」站住，半拍后扔出重球，伤害 3 倍。<br>
     钻进草丛对面就看不见你，在草里扔雪球也不会暴露。</p>
-    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边「球」「重」：点一下是排到下一拍、自动瞄准（按他现在的走法往前算），按住拖一下自己定方向，再点一下取消。横过来玩更好。' : 'WASD 走；J 球、K 重球（自动瞄准，再按取消）；鼠标左键 / 右键点地图上某个点 = 往那扔球 / 重球。'}</p>
+    <p class="小">${触屏 ? '点地图上想去的地方（按住拖动可以改，点自己是站着）；右边「球」「重」点一下是自动瞄准，按住拖一下自己定方向，再点取消；左下「走」。横过来玩更好。' : '左键点地图 = 去那（点自己 = 站着）；右键点地图 = 往那扔；J 球、K 重球（自动瞄准，再按取消）；WASD 也能定方向；空格或回车 = 走。'}</p>
     <p>对手 <select id="选">${对手们.map((x, i) => `<option value="${i}">${x.名}</option>`).join('')}</select></p>
     <p class="小" id="绩">${战绩文字(对手们[0].名)}</p>
     <button onclick="开场(对手们[document.getElementById('选').value])">开打</button>`;
