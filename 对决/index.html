@@ -67,7 +67,15 @@ const 键位 = () => {                        // 雪球键在右边那一栏的�
   const s = Math.min(1, 高 / 390), x = 宽 - 安.右 - 60, 底边 = 高 - 安.下;
   return { 球: { x, y: 底边 - 70 * s, r: 46 * s } };
 };
-const 瞄 = { id: null, 技: null, x: 0, y: 0, dx: 0, dy: 0 };
+// 瞄准：按住雪球键（触屏）、J（电脑）或鼠标左键就是在瞄，瞄着站住不动；松手扔。瞄满 0.5 秒扔出去是重球（伤害 3 倍）。
+// 触屏按住时拖一下就是自己定方向，不拖就一直自动瞄准；鼠标是朝鼠标；J 是自动瞄准。
+const 瞄 = { 源: null, id: null, x: 0, y: 0, dx: 0, dy: 0 };
+function 瞄方向() {
+  if (瞄.源 === '触' && Math.hypot(瞄.dx, 瞄.dy) > 14) return [瞄.dx, 瞄.dy];
+  if (瞄.源 === '鼠') return 鼠朝() || 自动朝();
+  return 自动朝();
+}
+function 扔() { 输入.放 = '球'; 输入.朝 = 瞄方向(); 瞄.源 = null; 瞄.id = null; }
 // 自动瞄准：用你屏幕上看得到的（对面最近几刻在哪）估他的速度，算雪球正好撞上他的方向。
 // 他躲进草里了：朝他最后出现的地方扔（1.5 秒内）；更久没见就朝自己面向扔。
 function 自动朝() {
@@ -91,16 +99,16 @@ function 自动朝() {
 }
 画.addEventListener('pointerdown', e => {
   e.preventDefault();
-  if (e.pointerType === 'mouse') {                    // 电脑：左键雪球，朝鼠标
-    const 技 = e.button === 0 ? '球' : null;
-    if (技) { 鼠 = [e.clientX, e.clientY]; 输入.放 = 技; 输入.朝 = 鼠朝(); }
+  if (e.pointerType === 'mouse') {                    // 电脑：按住左键瞄（朝鼠标），松开扔
+    鼠 = [e.clientX, e.clientY];
+    if (e.button === 0 && 瞄.源 === null) { Object.assign(瞄, { 源: '鼠', id: e.pointerId }); 画.setPointerCapture(e.pointerId); }
     return;
   }
   const 键 = 键位();
   for (const k in 键) {
     const b = 键[k];
-    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r * 1.25 && 瞄.id === null) {
-      Object.assign(瞄, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }); return;
+    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r * 1.25 && 瞄.源 === null) {
+      Object.assign(瞄, { 源: '触', id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }); return;
     }
   }
   if (e.clientX < 宽 * 0.55 && 杆.id === null) Object.assign(杆, { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 });
@@ -112,11 +120,7 @@ function 自动朝() {
 });
 function 松(e) {
   if (e.pointerId === 杆.id) { 杆.id = null; 杆.dx = 杆.dy = 0; }
-  if (e.pointerId === 瞄.id) {
-    const 拖 = Math.hypot(瞄.dx, 瞄.dy) > 14;
-    输入.放 = 瞄.技; 输入.朝 = 拖 ? [瞄.dx, 瞄.dy] : 自动朝();
-    瞄.id = null;
-  }
+  if (瞄.源 && e.pointerId === 瞄.id) 扔();
 }
 画.addEventListener('pointerup', 松); 画.addEventListener('pointercancel', 松);
 画.addEventListener('contextmenu', e => e.preventDefault());
@@ -125,11 +129,14 @@ let 鼠 = null; const 按着 = new Set();
 const 鼠朝 = () => { if (!鼠 || !局) return null; const p = 局.s.人[局.人位], [x, y] = 屏(p.x, p.y); return [鼠[0] - x, 鼠[1] - y]; };
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase(); 按着.add(k);
-  const 技 = { j: '球', q: '球' }[k];
-  if (技 && !e.repeat) { 输入.放 = 技; 输入.朝 = 自动朝(); }
-  if (技 || k.startsWith('arrow')) e.preventDefault();
+  const 球键 = k === 'j' || k === 'q';
+  if (球键 && !e.repeat && 瞄.源 === null) 瞄.源 = '键';
+  if (球键 || k.startsWith('arrow')) e.preventDefault();
 });
-addEventListener('keyup', e => 按着.delete(e.key.toLowerCase()));
+addEventListener('keyup', e => {
+  const k = e.key.toLowerCase(); 按着.delete(k);
+  if ((k === 'j' || k === 'q') && 瞄.源 === '键') 扔();
+});
 function 这刻操作() {
   let 走;
   if (杆.id !== null) {
@@ -140,7 +147,7 @@ function 这刻操作() {
     const v = (按着.has('s') || 按着.has('arrowdown')) - (按着.has('w') || 按着.has('arrowup'));
     走 = [h, v];
   }
-  const o = { 走, 放: 输入.放, 朝: 输入.朝 };
+  const o = { 走, 瞄: 瞄.源 !== null, 放: 输入.放, 朝: 输入.朝 };
   输入.放 = null; 输入.朝 = null;
   return o;
 }
@@ -152,7 +159,7 @@ async function 取影子码(地址) {
   return r.text();
 }
 function 新影子(码) {
-  const 壳 = `const 规则 = ${JSON.stringify(R)}; const 地图 = ${JSON.stringify(M)};\n${码}\n;onmessage = e => { let 操作; try { 操作 = 出手(e.data.看到) || {}; } catch (err) { 操作 = {}; } postMessage({ 刻: e.data.刻, 操作: { 走: 操作.走, 放: 操作.放 || null, 朝: 操作.朝 } }); };`;
+  const 壳 = `const 规则 = ${JSON.stringify(R)}; const 地图 = ${JSON.stringify(M)};\n${码}\n;onmessage = e => { let 操作; try { 操作 = 出手(e.data.看到) || {}; } catch (err) { 操作 = {}; } postMessage({ 刻: e.data.刻, 操作: { 走: 操作.走, 瞄: !!操作.瞄, 放: 操作.放 || null, 朝: 操作.朝 } }); };`;
   const url = URL.createObjectURL(new Blob([壳], { type: 'text/javascript' }));
   const w = new Worker(url); URL.revokeObjectURL(url);
   return w;
@@ -182,7 +189,7 @@ function 一刻() {
   L.历史.push(对决.看(s, L.影位)); if (L.历史.length > R.影子.延迟 + 1) L.历史.shift();
   if (L.待) { L.影操 = L.待; L.待 = null; }
   if (s.刻 % R.影子.每几刻 === 0) L.影.postMessage({ 刻: s.刻, 看到: L.历史[0] });
-  const 人 = 这刻操作(), 影 = { 走: L.影操.走, 放: L.影操.放 || null, 朝: L.影操.朝 };
+  const 人 = 这刻操作(), 影 = { 走: L.影操.走, 瞄: !!L.影操.瞄, 放: L.影操.放 || null, 朝: L.影操.朝 };
   L.影操.放 = null;
   const 两 = L.人位 === 0 ? [人, 影] : [影, 人];
   L.操作.push(两);
@@ -190,7 +197,7 @@ function 一刻() {
   对决.步(s, 两);
   const 敌 = 对决.看(s, L.人位).敌;                     // 记下你看得到的他（给自动瞄准用，只留最近 8 刻）
   if (敌) { L.敌迹.push({ 刻: s.刻, x: 敌.x, y: 敌.y }); if (L.敌迹.length > 8) L.敌迹.shift(); }
-  for (const [k, i] of s.事) if (k === '中') L.闪[1 - i] = 4;
+  for (const [k, i] of s.事) if (k === '中' || k === '重中') L.闪[1 - i] = k === '中' ? 4 : 8;
   L.闪 = L.闪.map(x => Math.max(0, x - 1));
   if (s.结果) 局完();
 }
@@ -257,6 +264,11 @@ function 绘(α) {
     const 草 = 对决.在草里(p.x, p.y) >= 0;
     g.globalAlpha = 草 ? 0.55 : 1;
     圆(x, y, R.半径, 局.闪[i] ? '#fff' : 色);
+    if (p.瞄 > 0) {
+      const f = Math.min(1, p.瞄 / (R.瞄.满 * R.每秒)), [a, b] = 屏(x, y);
+      g.strokeStyle = f >= 1 ? '#ff8c28' : 'rgba(255,140,40,.6)'; g.lineWidth = 3;
+      g.beginPath(); g.arc(a, b, (R.半径 + 0.18) * 比, -Math.PI / 2, -Math.PI / 2 + 6.283 * f); g.stroke();
+    }
     const [a, b] = 屏(x + p.朝[0] * R.半径 * 1.25, y + p.朝[1] * R.半径 * 1.25);
     g.fillStyle = 色; g.beginPath(); g.arc(a, b, 比 * 0.13, 0, 7); g.fill();
     g.globalAlpha = 1;
@@ -272,15 +284,19 @@ function 绘(α) {
   });
   s.球.forEach((b, k) => {
     const [x, y] = 插(2 + k, b.x, b.y);
-    圆(x, y, R.球.半径 + 0.06, b.谁 === 我位 ? '#9cc3ff' : '#f2a49c'); 圆(x, y, R.球.半径, '#fff');
+    圆(x, y, R.球.半径 + 0.06, b.伤 > R.球.伤害 ? '#ff8c28' : b.谁 === 我位 ? '#9cc3ff' : '#f2a49c'); 圆(x, y, R.球.半径, b.伤 > R.球.伤害 ? '#ffe2c4' : '#fff');
   });
-  // 瞄准线
-  if (瞄.id !== null && Math.hypot(瞄.dx, 瞄.dy) > 14) {
-    const p = s.人[我位], n = Math.hypot(瞄.dx, 瞄.dy), u = [瞄.dx / n, 瞄.dy / n];
-    const 远 = R.球.射程;
-    const [a, b] = 屏(p.x, p.y), [c, d] = 屏(p.x + u[0] * 远, p.y + u[1] * 远);
-    g.strokeStyle = 'rgba(59,123,224,.55)'; g.lineWidth = R.球.半径 * 2 * 比; g.lineCap = 'round';
-    g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  // 瞄准线：从粗变细，瞄满变橙色（这一下是重球）
+  if (瞄.源 && 局.倒数 <= 0) {
+    const p = s.人[我位], d = 瞄方向();
+    const n = d ? Math.hypot(d[0], d[1]) : 0;
+    if (n > 1e-6) {
+      const u = [d[0] / n, d[1] / n], f = Math.min(1, p.瞄 / (R.瞄.满 * R.每秒));
+      const [a, b] = 屏(p.x, p.y), [c, e] = 屏(p.x + u[0] * R.球.射程, p.y + u[1] * R.球.射程);
+      g.strokeStyle = f >= 1 ? 'rgba(255,140,40,.9)' : `rgba(59,123,224,${0.25 + 0.35 * f})`;
+      g.lineWidth = Math.max(1.5, (1.6 * (1 - f) + 0.08 * f) * 比); g.lineCap = 'round';
+      g.beginPath(); g.moveTo(a, b); g.lineTo(c, e); g.stroke();
+    }
   }
   // 顶上：血条、时间、比分
   const 我 = s.人[我位], 你 = 场.局.filter(x => x.胜 === '你').length, 它 = 场.局.filter(x => x.胜 === '影子').length;
@@ -301,7 +317,7 @@ function 绘(α) {
     const 键 = 键位();
     for (const k in 键) {
       const b = 键[k], 冷 = 我.冷[k], 全 = R.球.冷却 * R.每秒;
-      g.fillStyle = 瞄.技 === k && 瞄.id !== null ? 'rgba(59,123,224,.6)' : 'rgba(255,255,255,.22)';
+      g.fillStyle = 瞄.源 === '触' ? 'rgba(59,123,224,.6)' : 'rgba(255,255,255,.22)';
       g.beginPath(); g.arc(b.x, b.y, b.r, 0, 7); g.fill();
       if (冷 > 0) { g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.moveTo(b.x, b.y); g.arc(b.x, b.y, b.r, -Math.PI / 2, -Math.PI / 2 + 6.283 * 冷 / 全); g.fill(); }
       g.fillStyle = '#fff'; g.font = `${Math.round(b.r * 0.62)}px -apple-system, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -310,7 +326,7 @@ function 绘(α) {
   } else {
     g.fillStyle = 'rgba(238,244,250,.6)'; g.font = '12px -apple-system, sans-serif'; g.textBaseline = 'bottom';
     const 冷字 = k => 我.冷[k] > 0 ? (我.冷[k] / R.每秒).toFixed(1) : '好';
-    g.fillText(`WASD 走  J 自动瞄准扔  左键朝鼠标扔  雪球(${冷字('球')})`, 10, 高 - 8);
+    g.fillText(`WASD 走  J 自动瞄准扔  左键朝鼠标扔（按住瞄准，瞄满 0.5 秒伤害 3 倍）  雪球(${冷字('球')})`, 10, 高 - 8);
   }
 }
 
@@ -321,7 +337,8 @@ function 首页() {
   卡.innerHTML = `<h1>雪地对决</h1>
     <p class="小">1v1，三局两胜。打空对面的血就赢一局；90 秒到了比谁血多。<br>
     只有走和扔雪球两样，雪球飞得慢，要预判。<br>钻进草丛对面就看不见你，在草里扔雪球也不会暴露。</p>
-    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边雪球键：点一下自动瞄准扔（会预判他往哪走），按住拖动自己瞄，松手扔。横过来玩更好。' : 'WASD 走；J 自动瞄准扔（会预判他往哪走），鼠标左键朝鼠标扔。'}</p>
+    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边雪球键：点一下自动瞄准扔（会预判他往哪走）；按住是瞄准，拖一下自己定方向，松手扔。横过来玩更好。' : 'WASD 走；J 自动瞄准扔（会预判他往哪走），鼠标左键朝鼠标扔；按住是瞄准，松手扔。'}<br>
+    瞄准时站住不能动，准星线越来越细；瞄满 0.5 秒（线变橙色）扔出去是重球，打中伤害 3 倍。</p>
     <p>对手 <select id="选">${对手们.map((x, i) => `<option value="${i}">${x.名}</option>`).join('')}</select></p>
     <p class="小" id="绩">${战绩文字(对手们[0].名)}</p>
     <button onclick="开场(对手们[document.getElementById('选').value])">开打</button>`;
