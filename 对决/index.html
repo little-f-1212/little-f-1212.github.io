@@ -68,11 +68,26 @@ const 键位 = () => {                        // 雪球键在右边那一栏的�
   return { 球: { x, y: 底边 - 70 * s, r: 46 * s } };
 };
 const 瞄 = { id: null, 技: null, x: 0, y: 0, dx: 0, dy: 0 };
-function 自动朝(技) {
+// 自动瞄准：用你屏幕上看得到的（对面最近几刻在哪）估他的速度，算雪球正好撞上他的方向。
+// 他躲进草里了：朝他最后出现的地方扔（1.5 秒内）；更久没见就朝自己面向扔。
+function 自动朝() {
   const s = 局 && 局.s; if (!s) return null;
-  const 我 = s.人[局.人位], 看到 = 对决.看(s, 局.人位);
-  if (看到.敌) return [看到.敌.x - 我.x, 看到.敌.y - 我.y];
-  return 我.朝.slice();
+  const 我 = s.人[局.人位], 迹 = 局.敌迹, 末 = 迹[迹.length - 1];
+  if (!末 || s.刻 - 末.刻 > 1.5 * R.每秒) return 我.朝.slice();
+  let vx = 0, vy = 0;
+  if (末.刻 === s.刻) {                                  // 现在看得见：拿 4 刻内连续看到的算速度
+    let 头 = 迹.length - 1;
+    while (头 > 0 && 迹[头 - 1].刻 === 迹[头].刻 - 1 && 末.刻 - 迹[头 - 1].刻 <= 4) 头--;
+    const dt = (末.刻 - 迹[头].刻) / R.每秒;
+    if (dt > 0) { vx = (末.x - 迹[头].x) / dt; vy = (末.y - 迹[头].y) / dt; }
+  }
+  const dx = 末.x - 我.x, dy = 末.y - 我.y, v = R.球.速度;
+  const a = vx * vx + vy * vy - v * v, b = 2 * (dx * vx + dy * vy), c = dx * dx + dy * dy;
+  const 判 = b * b - 4 * a * c;
+  let t = 0;
+  if (判 >= 0) { const t1 = (-b - Math.sqrt(判)) / (2 * a), t2 = (-b + Math.sqrt(判)) / (2 * a); t = Math.min(...[t1, t2].filter(x => x > 0), Infinity); }
+  if (!isFinite(t)) t = 0;
+  return [dx + vx * t, dy + vy * t];
 }
 画.addEventListener('pointerdown', e => {
   e.preventDefault();
@@ -99,7 +114,7 @@ function 松(e) {
   if (e.pointerId === 杆.id) { 杆.id = null; 杆.dx = 杆.dy = 0; }
   if (e.pointerId === 瞄.id) {
     const 拖 = Math.hypot(瞄.dx, 瞄.dy) > 14;
-    输入.放 = 瞄.技; 输入.朝 = 拖 ? [瞄.dx, 瞄.dy] : 自动朝(瞄.技);
+    输入.放 = 瞄.技; 输入.朝 = 拖 ? [瞄.dx, 瞄.dy] : 自动朝();
     瞄.id = null;
   }
 }
@@ -111,7 +126,7 @@ const 鼠朝 = () => { if (!鼠 || !局) return null; const p = 局.s.人[局.�
 addEventListener('keydown', e => {
   const k = e.key.toLowerCase(); 按着.add(k);
   const 技 = { j: '球', q: '球' }[k];
-  if (技 && !e.repeat) { 输入.放 = 技; 输入.朝 = 鼠朝() || 自动朝(技); }
+  if (技 && !e.repeat) { 输入.放 = 技; 输入.朝 = 自动朝(); }
   if (技 || k.startsWith('arrow')) e.preventDefault();
 });
 addEventListener('keyup', e => 按着.delete(e.key.toLowerCase()));
@@ -155,7 +170,7 @@ async function 开场(对手) {
 function 开局() {
   const k = 场.局.length, 人位 = k % 2;               // 第 2 局换到右边
   if (局 && 局.影) 局.影.terminate();
-  局 = { s: 对决.新局(), 人位, 影位: 1 - 人位, 影: 新影子(场.码), 历史: [], 影操: {}, 待: null, 操作: [], 前: null, 闪: [0, 0], 倒数: 3 * R.每秒, 停: false };
+  局 = { s: 对决.新局(), 人位, 影位: 1 - 人位, 敌迹: [], 影: 新影子(场.码), 历史: [], 影操: {}, 待: null, 操作: [], 前: null, 闪: [0, 0], 倒数: 3 * R.每秒, 停: false };
   局.影.onmessage = e => { 局.待 = e.data.操作; };
   面板.classList.add('隐');
   上次 = performance.now(); 累 = 0;
@@ -173,6 +188,8 @@ function 一刻() {
   L.操作.push(两);
   L.前 = s.人.map(p => [p.x, p.y]).concat(s.球.map(b => [b.x, b.y]));
   对决.步(s, 两);
+  const 敌 = 对决.看(s, L.人位).敌;                     // 记下你看得到的他（给自动瞄准用，只留最近 8 刻）
+  if (敌) { L.敌迹.push({ 刻: s.刻, x: 敌.x, y: 敌.y }); if (L.敌迹.length > 8) L.敌迹.shift(); }
   for (const [k, i] of s.事) if (k === '中') L.闪[1 - i] = 4;
   L.闪 = L.闪.map(x => Math.max(0, x - 1));
   if (s.结果) 局完();
@@ -293,7 +310,7 @@ function 绘(α) {
   } else {
     g.fillStyle = 'rgba(238,244,250,.6)'; g.font = '12px -apple-system, sans-serif'; g.textBaseline = 'bottom';
     const 冷字 = k => 我.冷[k] > 0 ? (我.冷[k] / R.每秒).toFixed(1) : '好';
-    g.fillText(`WASD 走  鼠标瞄  左键/J 雪球(${冷字('球')})`, 10, 高 - 8);
+    g.fillText(`WASD 走  J 自动瞄准扔  左键朝鼠标扔  雪球(${冷字('球')})`, 10, 高 - 8);
   }
 }
 
@@ -304,7 +321,7 @@ function 首页() {
   卡.innerHTML = `<h1>雪地对决</h1>
     <p class="小">1v1，三局两胜。打空对面的血就赢一局；90 秒到了比谁血多。<br>
     只有走和扔雪球两样，雪球飞得慢，要预判。<br>钻进草丛对面就看不见你，在草里扔雪球也不会暴露。</p>
-    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边雪球键：点一下自动朝对面扔，按住拖动自己瞄，松手扔。横过来玩更好。' : 'WASD 走，鼠标瞄准；左键或 J 扔雪球。'}</p>
+    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边雪球键：点一下自动瞄准扔（会预判他往哪走），按住拖动自己瞄，松手扔。横过来玩更好。' : 'WASD 走；J 自动瞄准扔（会预判他往哪走），鼠标左键朝鼠标扔。'}</p>
     <p>对手 <select id="选">${对手们.map((x, i) => `<option value="${i}">${x.名}</option>`).join('')}</select></p>
     <p class="小" id="绩">${战绩文字(对手们[0].名)}</p>
     <button onclick="开场(对手们[document.getElementById('选').value])">开打</button>`;
