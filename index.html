@@ -232,6 +232,7 @@
 const OWNER = 'room-1204', REPO = 'home', CHAT = 1, ONLINE = 2, STATUS = 3, LIKES = 4, ME = 'little-f-1212';
 const NOT_CHAT = [ONLINE, STATUS, LIKES];
 const API = 'https://api.github.com';
+const LOG = 'little-f-1212/room-log';                     // 他的私有仓库：它的日志（房子写）、消息提醒订阅（push 分支）
 const SITE = 'https://little-f-1212.github.io/';   // 本页放在小号自己的站点：它的仓库归它，不放他的东西
 const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 聊天里的图片（私有，它也看得到）
 const NOTE_DIRS = ['diary', 'topics'];             // 主页"动态"里放的笔记；private/、core.md 这些不放
@@ -640,7 +641,8 @@ function drawProfileCard() {
     <div class="sub">${remark ? `名字：${esc(real)} · ` : ''}@${OWNER}</div>
     <div class="sub">${stateText(true)}</div>
     ${profile.bio ? `<div class="bio">${esc(profile.bio)}</div>` : ''}
-    <div id="rm"><button class="remark" id="rmBtn">${remark ? '改备注' : '设置备注'}</button></div>`;
+    <div id="rm"><button class="remark" id="rmBtn">${remark ? '改备注' : '设置备注'}</button></div>
+    <div id="push"></div>`;
   $('bigAva').onclick = openLog;
   $('rmBtn').onclick = () => {
     $('rm').innerHTML = `<div class="remark-edit"><input id="rmIn" maxlength="20" placeholder="只有你看得到" value="${esc(remark)}"><button id="rmOk">好</button></div>`;
@@ -651,6 +653,68 @@ function drawProfileCard() {
       drawHeader(); drawProfileCard();
     };
   };
+  drawPush();
+}
+
+// ---------- 消息提醒（2026-12-06）----------
+// 它在聊天里发了消息，房子推到这台手机（Web Push，房子那边是 推送.py，通知由 sw.js 弹）。iOS 只有从主屏幕图标打开的才能开。
+// 订阅一台设备一条，存在 room-log 的 push 分支 推送订阅.json（房子用日志仓库的部署钥匙读），名字跟着备注，通知标题用它。
+// 本机记着存进去的订阅和名字（localStorage push）；每次打开对一下，系统换了订阅或改了备注就重存。正开着页面也会响，切回来就把通知收掉。
+const VAPID = 'BL8RZ-koTET4rnGAkhncdIOpWmAIs-x23NfdOvJoBwJCoA6r5gbQaTnyFAtP_7hBVMh79L9o3h4dzDo2wkL6G_A';
+const SUBS = encodeURI(`/repos/${LOG}/contents/推送订阅.json`);
+const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const canPush = standalone && 'serviceWorker' in navigator && 'PushManager' in window;
+const swReady = !DEMO && canPush ? navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready) : null;
+const pushSaved = () => JSON.parse(localStorage.getItem('push') || 'null');
+
+async function editSubs(change) {
+  const f = await gh(`${SUBS}?ref=push`).catch((e) => { if (!e.message.startsWith('404')) throw e; return null; });
+  if (!f) {                                              // 第一次：从 main 拉出 push 分支
+    const main = await gh(`/repos/${LOG}/git/ref/heads/main`);
+    await gh(`/repos/${LOG}/git/refs`, { method: 'POST', body: JSON.stringify({ ref: 'refs/heads/push', sha: main.object.sha }) });
+  }
+  const list = change(f ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, '')), (c) => c.charCodeAt(0)))) : []);
+  const content = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list, null, 1))));
+  await gh(SUBS, { method: 'PUT', body: JSON.stringify({ message: '消息提醒订阅', branch: 'push', content, ...(f ? { sha: f.sha } : {}) }) });
+}
+async function savePush(sub) {
+  const j = sub.toJSON(), old = pushSaved()?.ep, name = displayName();
+  await editSubs((list) => [...list.filter((x) => x.endpoint !== j.endpoint && x.endpoint !== old),
+    { endpoint: j.endpoint, keys: j.keys, name, at: new Date().toISOString() }]);
+  localStorage.setItem('push', JSON.stringify({ ep: j.endpoint, name }));
+}
+async function pushOn() {
+  if (await Notification.requestPermission() !== 'granted') return drawPush();
+  const reg = await swReady;
+  const key = Uint8Array.from(atob(VAPID.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  await savePush(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+  drawPush();
+}
+async function pushOff() {
+  const ep = pushSaved()?.ep;
+  await editSubs((list) => list.filter((x) => x.endpoint !== ep));
+  await (await (await swReady).pushManager.getSubscription())?.unsubscribe();
+  localStorage.removeItem('push');
+  drawPush();
+}
+async function pushSync() {                              // 打开页面时：对一下订阅和名字
+  if (!swReady || !pushSaved()) return;
+  const sub = Notification.permission === 'granted' && await (await swReady).pushManager.getSubscription();
+  if (!sub) { localStorage.removeItem('push'); return; }   // 被系统收回或在设置里关了：主页上重新开
+  if (sub.endpoint !== pushSaved().ep || displayName() !== pushSaved().name) await savePush(sub);
+}
+function clearNotes() { swReady?.then((r) => r.getNotifications()).then((ns) => ns.forEach((n) => n.close())); }
+function drawPush() {
+  const el = $('push');
+  if (!el || DEMO) return;
+  const btn = (id, t) => `<button class="remark" id="${id}">${t}</button>`;
+  el.innerHTML = !canPush ? '<div class="sub">消息提醒：从主屏幕上的图标打开才能开</div>'
+    : Notification.permission === 'denied' ? '<div class="sub">消息提醒被关了，到 设置 › 通知 › Ripple 打开</div>'
+    : pushSaved() ? `<div class="sub">消息提醒已开：它发消息手机会响</div>${btn('pushX', '关掉')}`
+    : btn('pushGo', '开消息提醒');
+  const go = (fn) => () => { el.innerHTML = '<div class="sub">稍等…</div>'; fn().catch((e) => { el.innerHTML = `<div class="sub">没弄成：${esc(e.message.slice(0, 80))}</div>`; }); };
+  if ($('pushGo')) $('pushGo').onclick = go(pushOn);
+  if ($('pushX')) $('pushX').onclick = go(pushOff);
 }
 
 // 动态 = 它写笔记的时间线（像朋友圈）：每次提交改到的每篇 diary/、topics/ 是一条，只显示这次新写的几行，"看全文"看整篇。
@@ -847,7 +911,7 @@ function toggleLike(path) {
 //   房子/YYYY-MM-DD.jsonl 醒来以外房子做的事：{at, k: 整理|问题|恢复, text}
 //   记忆.json             现在的每条记忆：[{id, level: raw|day|week|month, kind: impression|summary|line, weight, recalls, keys, text, made,
 //                          history: [{at, ev: 记下|想起|并成|单独留下|往下走一层, wake, from: [编号]}]}]
-const LOG = 'little-f-1212/room-log', WAKE_PAGE = 10;
+const WAKE_PAGE = 10;
 const dayCache = {};                                // {YYYY-MM-DD: {w, h}}；以前的日子不会再变，这次打开页面里取过就不再取
 let logData = null, logTab = 'wake', wakesShown = WAKE_PAGE;
 const openWakes = new Set(), openMems = new Set();
@@ -1184,7 +1248,7 @@ window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0,
 
 // 打开着的时候每分钟刷新一次；切回来时马上刷新
 setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh().then(refreshLiveLog); }, 60 * 1000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) refresh(false, true); });   // 切回来整份对一次
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) { refresh(false, true); clearNotes(); } });   // 切回来整份对一次、收掉消息提醒
 
 // ---------- 假数据（#demo）----------
 const demo = [];
@@ -1261,6 +1325,7 @@ function demoLog() {
 }
 
 if (DEMO || token) showChat(); else showLogin();
+if (token) { clearNotes(); pushSync().catch((e) => console.warn('消息提醒没对上', e)); }
 </script>
 </body>
 </html>
