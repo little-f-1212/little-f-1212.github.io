@@ -11,15 +11,16 @@
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const 对决 = require('./对决.js');
 
-function 载入(文件) {
-  const 码 = fs.readFileSync(文件, 'utf8');
+// 返回一个"新开一局"的函数：每叫一次，影子重新加载一遍（全局变量清零），给出它的 出手
+function 载入码(码, 名) {
   return () => {
     const 境 = vm.createContext({ 规则: structuredClone(对决.规则), 地图: structuredClone(对决.地图), Math, console });
-    vm.runInContext(码, 境, { filename: 文件 });
-    if (typeof 境.出手 !== 'function') throw new Error(文件 + ' 里没有 出手(看到) 函数');
+    vm.runInContext(码, 境, { filename: 名 });
+    if (typeof 境.出手 !== 'function') throw new Error(名 + ' 里没有 出手(看到, 过程) 函数');
     return 境.出手;
   };
 }
+const 载入 = 文件 => 载入码(fs.readFileSync(文件, 'utf8'), 文件);
 
 // 一局。选手是 出手 函数（影子）。返回 {结果, 刻, 血, 拍们}
 function 一局(出手们) {
@@ -58,4 +59,4 @@ if (require.main === module) {
   console.log(`\n${名[0]} ${分[0]} 胜，${名[1]} ${分[1]} 胜，平 ${分[2]}`);
   if (存) fs.writeFileSync(存, JSON.stringify(局们));
 }
-module.exports = { 一局, 载入 };
+module.exports = { 一局, 载入, 载入码 };
