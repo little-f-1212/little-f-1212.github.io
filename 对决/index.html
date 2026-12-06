@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>雪地对决</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1d2633; overflow: hidden; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: -apple-system, "PingFang SC", sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #面板 { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(20, 28, 40, .82); color: #eef4fa; }
+  #面板 .卡 { max-width: 460px; padding: 22px 26px; text-align: center; line-height: 1.6; }
+  #面板 h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: 2px; }
+  #面板 .小 { font-size: 13px; color: #a9b8c9; }
+  #面板 button { margin: 14px 6px 4px; padding: 10px 26px; font-size: 17px; border: 0; border-radius: 22px; background: #4c8ee8; color: #fff; }
+  #面板 select { font-size: 15px; padding: 4px 8px; border-radius: 8px; }
+  .隐 { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="画"></canvas>
+<div id="安全" style="position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"></div>
+<div id="面板"><div class="卡" id="卡"></div></div>
+<script src="对决.js"></script>
+<script>
+'use strict';
+const R = 对决.规则, M = 对决.地图;
+const 对手们 = [{ 名: 'Claude 的影子', 地址: '影子/claude.js' }];
+const 画 = document.getElementById('画'), g = 画.getContext('2d');
+const 面板 = document.getElementById('面板'), 卡 = document.getElementById('卡');
+const 触屏 = matchMedia('(pointer: coarse)').matches;
+
+// ---------- 存档（本机，只追加；回放只留最近 10 场） ----------
+const 读 = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+function 记一场(场) {
+  const 战绩 = 读('对决战绩', []); 战绩.push({ 时间: 场.时间, 对手: 场.对手, 局: 场.局.map(x => x.胜), 赢: 场.赢 });
+  localStorage.setItem('对决战绩', JSON.stringify(战绩));
+  const 回放 = 读('对决回放', []); 回放.push(场);
+  localStorage.setItem('对决回放', JSON.stringify(回放.slice(-10)));
+}
+function 战绩文字(对手) {
+  const 场们 = 读('对决战绩', []).filter(x => x.对手 === 对手);
+  const 胜 = 场们.filter(x => x.赢).length;
+  return 场们.length ? `你对 ${对手}：${胜} 胜 ${场们.length - 胜} 负` : `还没和 ${对手} 打过`;
+}
+
+// ---------- 画面大小 ----------
+let 宽, 高, 比, 偏x, 偏y, 顶 = 40, 底 = 触屏 ? 0 : 22, 安 = { 左: 0, 右: 0, 下: 0 };
+function 量() {
+  const d = devicePixelRatio || 1, cs = getComputedStyle(document.getElementById('安全'));
+  宽 = innerWidth; 高 = innerHeight;
+  安 = { 左: parseFloat(cs.paddingLeft) || 0, 右: parseFloat(cs.paddingRight) || 0, 下: parseFloat(cs.paddingBottom) || 0 };
+  const 侧 = 触屏 ? 120 + Math.max(安.左, 安.右) : 0;     // 触屏：两边留给摇杆和技能键
+  画.width = 宽 * d; 画.height = 高 * d; g.setTransform(d, 0, 0, d, 0, 0);
+  比 = Math.min((宽 - 2 * 侧) / R.宽, (高 - 顶 - 底) / R.高);
+  偏x = (宽 - R.宽 * 比) / 2; 偏y = 顶 + (高 - 顶 - 底 - R.高 * 比) / 2;
+}
+addEventListener('resize', 量); 量();
+const 屏 = (x, y) => [偏x + x * 比, 偏y + y * 比];
+
+// ---------- 操作：摇杆 + 技能键（触屏），WASD + 鼠标（电脑） ----------
+const 输入 = { 走: [0, 0], 放: null, 朝: null };
+const 杆 = { id: null, x: 0, y: 0, dx: 0, dy: 0 };
+const 键位 = () => {                        // 技能键在右边那一栏，从下往上：球（大）、冲、墙
+  const s = Math.min(1, 高 / 390), x = 宽 - 安.右 - 60, 底边 = 高 - 安.下;
+  return { 球: { x, y: 底边 - 62 * s, r: 42 * s }, 冲: { x, y: 底边 - 162 * s, r: 32 * s }, 墙: { x, y: 底边 - 248 * s, r: 32 * s } };
+};
+const 瞄 = { id: null, 技: null, x: 0, y: 0, dx: 0, dy: 0 };
+function 自动朝(技) {
+  const s = 局 && 局.s; if (!s) return null;
+  const 我 = s.人[局.人位], 看到 = 对决.看(s, 局.人位);
+  if (技 === '冲') return null;
+  if (看到.敌) return [看到.敌.x - 我.x, 看到.敌.y - 我.y];
+  return 我.朝.slice();
+}
+画.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (e.pointerType === 'mouse') {                    // 电脑：左键雪球、右键冰墙，朝鼠标
+    const 技 = e.button === 2 ? '墙' : e.button === 0 ? '球' : null;
+    if (技) { 鼠 = [e.clientX, e.clientY]; 输入.放 = 技; 输入.朝 = 鼠朝(); }
+    return;
+  }
+  const 键 = 键位();
+  for (const k in 键) {
+    const b = 键[k];
+    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r * 1.25 && 瞄.id === null) {
+      Object.assign(瞄, { id: e.pointerId, 技: k, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }); return;
+    }
+  }
+  if (e.clientX < 宽 * 0.55 && 杆.id === null) Object.assign(杆, { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 });
+});
+画.addEventListener('pointermove', e => {
+  if (e.pointerId === 杆.id) { 杆.dx = e.clientX - 杆.x; 杆.dy = e.clientY - 杆.y; }
+  if (e.pointerId === 瞄.id) { 瞄.dx = e.clientX - 瞄.x; 瞄.dy = e.clientY - 瞄.y; }
+  if (e.pointerType === 'mouse') 鼠 = [e.clientX, e.clientY];
+});
+function 松(e) {
+  if (e.pointerId === 杆.id) { 杆.id = null; 杆.dx = 杆.dy = 0; }
+  if (e.pointerId === 瞄.id) {
+    const 拖 = Math.hypot(瞄.dx, 瞄.dy) > 14;
+    输入.放 = 瞄.技; 输入.朝 = 拖 ? [瞄.dx, 瞄.dy] : 自动朝(瞄.技);
+    瞄.id = null;
+  }
+}
+画.addEventListener('pointerup', 松); 画.addEventListener('pointercancel', 松);
+画.addEventListener('contextmenu', e => e.preventDefault());
+
+let 鼠 = null; const 按着 = new Set();
+const 鼠朝 = () => { if (!鼠 || !局) return null; const p = 局.s.人[局.人位], [x, y] = 屏(p.x, p.y); return [鼠[0] - x, 鼠[1] - y]; };
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase(); 按着.add(k);
+  const 技 = { j: '球', q: '球', k: '冲', e: '冲', ' ': '冲', l: '墙', r: '墙' }[k];
+  if (技 && !e.repeat) { 输入.放 = 技; 输入.朝 = 鼠朝() || 自动朝(技); }
+  if (技 || k.startsWith('arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => 按着.delete(e.key.toLowerCase()));
+function 这刻操作() {
+  let 走;
+  if (杆.id !== null) {
+    const 满 = Math.min(宽, 高) / 400 * 55, n = Math.hypot(杆.dx, 杆.dy);
+    走 = n < 6 ? [0, 0] : [杆.dx / Math.max(n, 满), 杆.dy / Math.max(n, 满)];
+  } else {
+    const h = (按着.has('d') || 按着.has('arrowright')) - (按着.has('a') || 按着.has('arrowleft'));
+    const v = (按着.has('s') || 按着.has('arrowdown')) - (按着.has('w') || 按着.has('arrowup'));
+    走 = [h, v];
+  }
+  const o = { 走, 放: 输入.放, 朝: 输入.朝 };
+  输入.放 = null; 输入.朝 = null;
+  return o;
+}
+
+// ---------- 影子：放进单独的 Worker 里跑，只拿得到它该看到的 ----------
+async function 取影子码(地址) {
+  const r = await fetch(地址, { cache: 'no-cache' });
+  if (!r.ok) throw new Error('取不到影子：' + 地址);
+  return r.text();
+}
+function 新影子(码) {
+  const 壳 = `const 规则 = ${JSON.stringify(R)}; const 地图 = ${JSON.stringify(M)};\n${码}\n;onmessage = e => { let 操作; try { 操作 = 出手(e.data.看到) || {}; } catch (err) { 操作 = {}; } postMessage({ 刻: e.data.刻, 操作: { 走: 操作.走, 放: 操作.放 || null, 朝: 操作.朝 } }); };`;
+  const url = URL.createObjectURL(new Blob([壳], { type: 'text/javascript' }));
+  const w = new Worker(url); URL.revokeObjectURL(url);
+  return w;
+}
+
+// ---------- 一场：三局两胜 ----------
+let 场 = null, 局 = null;
+async function 开场(对手) {
+  卡.innerHTML = '<p>正在取影子…</p>';
+  let 码;
+  try { 码 = await 取影子码(对手.地址); } catch (e) { 卡.innerHTML = `<p>${e.message}</p><button onclick="首页()">回去</button>`; return; }
+  场 = { 时间: new Date().toISOString(), 对手: 对手.名, 码, 局: [], 赢: null };
+  开局();
+}
+function 开局() {
+  const k = 场.局.length, 人位 = k % 2;               // 第 2 局换到右边
+  if (局 && 局.影) 局.影.terminate();
+  局 = { s: 对决.新局(), 人位, 影位: 1 - 人位, 影: 新影子(场.码), 历史: [], 影操: {}, 待: null, 操作: [], 前: null, 闪: [0, 0], 倒数: 3 * R.每秒, 停: false };
+  局.影.onmessage = e => { 局.待 = e.data.操作; };
+  面板.classList.add('隐');
+  上次 = performance.now(); 累 = 0;
+}
+function 一刻() {
+  const L = 局, s = L.s;
+  if (L.倒数 > 0) { L.倒数--; 这刻操作(); return; }
+  // 影子：每 4 刻拿 3 刻以前看到的出一次手；回来的操作下一刻起生效
+  L.历史.push(对决.看(s, L.影位)); if (L.历史.length > R.影子.延迟 + 1) L.历史.shift();
+  if (L.待) { L.影操 = L.待; L.待 = null; }
+  if (s.刻 % R.影子.每几刻 === 0) L.影.postMessage({ 刻: s.刻, 看到: L.历史[0] });
+  const 人 = 这刻操作(), 影 = { 走: L.影操.走, 放: L.影操.放 || null, 朝: L.影操.朝 };
+  L.影操.放 = null;
+  const 两 = L.人位 === 0 ? [人, 影] : [影, 人];
+  L.操作.push(两);
+  L.前 = s.人.map(p => [p.x, p.y]).concat(s.球.map(b => [b.x, b.y]));
+  对决.步(s, 两);
+  for (const [k, i] of s.事) if (k === '中') L.闪[1 - i] = 4;
+  L.闪 = L.闪.map(x => Math.max(0, x - 1));
+  if (s.结果) 局完();
+}
+function 局完() {
+  const s = 局.s, 胜 = s.结果.胜;
+  const 谁 = 胜 < 0 ? '平' : 胜 === 局.人位 ? '你' : '影子';
+  场.局.push({ 胜: 谁, 因: s.结果.因, 人位: 局.人位, 血: s.人.map(p => p.血), 操作: 局.操作 });
+  局.影.terminate();
+  const 你 = 场.局.filter(x => x.胜 === '你').length, 它 = 场.局.filter(x => x.胜 === '影子').length;
+  const 完 = 你 >= 2 || 它 >= 2 || 场.局.length >= 5;      // 平局不算数，最多打 5 局
+  const 这局 = 谁 === '平' ? '这局平了' : 谁 === '你' ? '这局你赢了' : '这局影子赢了';
+  if (完) {
+    场.赢 = 你 > 它;
+    记一场({ 时间: 场.时间, 对手: 场.对手, 局: 场.局, 赢: 场.赢 });
+    卡.innerHTML = `<h1>${场.赢 ? '你赢了' : '影子赢了'}</h1><p>${你} : ${它}</p><p class="小">${战绩文字(场.对手)}</p>
+      <button onclick="再来()">再来一场</button><button onclick="首页()">回去</button>`;
+  } else {
+    卡.innerHTML = `<h1>${这局}</h1><p>${s.结果.因 === '时间到' ? '时间到，比血。' : ''}比分 ${你} : ${它}</p><button onclick="开局()">下一局</button>`;
+  }
+  面板.classList.remove('隐');
+}
+function 再来() { 开场(对手们.find(x => x.名 === 场.对手)); }
+
+// ---------- 循环：固定 20 刻/秒，画面插值 ----------
+let 上次 = performance.now(), 累 = 0;
+function 帧(now) {
+  requestAnimationFrame(帧);
+  if (局 && !局.s.结果 && !局.停 && 面板.classList.contains('隐')) {
+    累 += Math.min(250, now - 上次);
+    while (累 >= 1000 / R.每秒) { 累 -= 1000 / R.每秒; 一刻(); if (局.s.结果) break; }
+  }
+  上次 = now;
+  绘(累 / (1000 / R.每秒));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && 局 && !局.s.结果 && 面板.classList.contains('隐')) {
+    局.停 = true;
+    卡.innerHTML = '<h1>暂停</h1><button onclick="继续()">继续</button>';
+    面板.classList.remove('隐');
+  }
+});
+function 继续() { 局.停 = false; 面板.classList.add('隐'); 上次 = performance.now(); 累 = 0; }
+
+// ---------- 画 ----------
+function 方(x1, y1, x2, y2, 色, 圆 = 0) {
+  const [a, b] = 屏(x1, y1), [c, d] = 屏(x2, y2);
+  g.fillStyle = 色; g.beginPath(); g.roundRect(a, b, c - a, d - b, 圆 * 比); g.fill();
+}
+function 圆(x, y, r, 色) { const [a, b] = 屏(x, y); g.fillStyle = 色; g.beginPath(); g.arc(a, b, r * 比, 0, 7); g.fill(); }
+function 条(x, y, w, 值, 色, 字) {
+  g.fillStyle = 'rgba(255,255,255,.15)'; g.fillRect(x, y, w, 12);
+  g.fillStyle = 色; g.fillRect(x, y, w * 值 / R.血, 12);
+  g.fillStyle = '#eef4fa'; g.font = '12px -apple-system, sans-serif'; g.textBaseline = 'top'; g.fillText(字, x, y + 15);
+}
+function 绘(α) {
+  g.fillStyle = '#1d2633'; g.fillRect(0, 0, 宽, 高);
+  方(0, 0, R.宽, R.高, '#e9f0f7');
+  for (const [x1, y1, x2, y2] of M.石) 方(x1, y1, x2, y2, '#7f8b98', 0.4);
+  圆(M.可可[0], M.可可[1], 0.9, 'rgba(160,120,90,.12)');
+  if (!局) { for (const [x1, y1, x2, y2] of M.草) 方(x1, y1, x2, y2, 'rgba(46,110,70,.85)', 0.6); return; }
+  const s = 局.s, 我位 = 局.人位, 看到 = 对决.看(s, 我位), 前 = 局.前;
+  const 插 = (i, x, y) => 前 && 前[i] ? [前[i][0] + (x - 前[i][0]) * α, 前[i][1] + (y - 前[i][1]) * α] : [x, y];
+  if (s.可可) { 圆(s.可可.x, s.可可.y, 0.42, '#8a5a3c'); 圆(s.可可.x, s.可可.y, 0.28, '#c99a6e'); }
+  for (const w of s.墙) {
+    const [a, b] = 屏(w.x1, w.y1), [c, d] = 屏(w.x2, w.y2);
+    g.strokeStyle = w.剩 < 20 ? 'rgba(120,200,240,.5)' : '#78c8f0'; g.lineWidth = R.墙.厚 * 比; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  }
+  s.人.forEach((p, i) => {
+    if (i !== 我位 && !看到.敌) return;
+    const [x, y] = 插(i, p.x, p.y), 色 = i === 我位 ? '#3b7be0' : '#d9483b';
+    const 草 = 对决.在草里(p.x, p.y) >= 0;
+    g.globalAlpha = 草 ? 0.55 : 1;
+    if (p.冲刺) 圆(x - p.冲刺.方向[0] * 0.6, y - p.冲刺.方向[1] * 0.6, R.半径 * 0.8, 'rgba(255,255,255,.6)');
+    圆(x, y, R.半径, 局.闪[i] ? '#fff' : 色);
+    const [a, b] = 屏(x + p.朝[0] * R.半径 * 1.25, y + p.朝[1] * R.半径 * 1.25);
+    g.fillStyle = 色; g.beginPath(); g.arc(a, b, 比 * 0.13, 0, 7); g.fill();
+    g.globalAlpha = 1;
+    const [hx, hy] = 屏(x - 0.6, y - 0.95);
+    g.fillStyle = 'rgba(0,0,0,.2)'; g.fillRect(hx, hy, 1.2 * 比, 4);
+    g.fillStyle = 色; g.fillRect(hx, hy, 1.2 * 比 * p.血 / R.血, 4);
+  });
+  for (const [x1, y1, x2, y2] of M.草) 方(x1, y1, x2, y2, 'rgba(46,110,70,.72)', 0.6);
+  s.人.forEach((p, i) => {                           // 自己在草里也要看得到自己：草上再描一圈
+    if (i !== 我位 || 对决.在草里(p.x, p.y) < 0) return;
+    const [x, y] = 插(i, p.x, p.y), [a, b] = 屏(x, y);
+    g.strokeStyle = '#9cc3ff'; g.lineWidth = 2; g.beginPath(); g.arc(a, b, R.半径 * 比, 0, 7); g.stroke();
+  });
+  s.球.forEach((b, k) => {
+    const [x, y] = 插(2 + k, b.x, b.y);
+    圆(x, y, R.球.半径 + 0.06, b.谁 === 我位 ? '#9cc3ff' : '#f2a49c'); 圆(x, y, R.球.半径, '#fff');
+  });
+  // 瞄准线
+  if (瞄.id !== null && Math.hypot(瞄.dx, 瞄.dy) > 14) {
+    const p = s.人[我位], n = Math.hypot(瞄.dx, 瞄.dy), u = [瞄.dx / n, 瞄.dy / n];
+    const 远 = 瞄.技 === '球' ? R.球.射程 : 瞄.技 === '冲' ? R.冲.距离 : R.墙.离;
+    const [a, b] = 屏(p.x, p.y), [c, d] = 屏(p.x + u[0] * 远, p.y + u[1] * 远);
+    g.strokeStyle = 'rgba(59,123,224,.55)'; g.lineWidth = 瞄.技 === '球' ? R.球.半径 * 2 * 比 : 3; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke();
+  }
+  // 顶上：血条、时间、比分
+  const 我 = s.人[我位], 你 = 场.局.filter(x => x.胜 === '你').length, 它 = 场.局.filter(x => x.胜 === '影子').length;
+  const w = Math.min(220, 宽 * 0.3);
+  条(10, 8, w, 我.血, '#3b7be0', `你 ${我.血}`);
+  条(宽 - 10 - w, 8, w, 看到.敌血, '#d9483b', `${场.对手} ${看到.敌血}`);
+  g.fillStyle = '#eef4fa'; g.font = '15px -apple-system, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'top';
+  g.fillText(`${Math.ceil(看到.剩 / R.每秒)} 秒   ${你} : ${它}`, 宽 / 2, 8);
+  if (局.倒数 > 0) { g.font = 'bold 60px -apple-system, sans-serif'; g.fillStyle = '#3b7be0'; g.fillText(Math.ceil(局.倒数 / R.每秒), 宽 / 2, 高 / 2 - 40); }
+  g.textAlign = 'left';
+  // 摇杆、技能键
+  if (触屏) {
+    if (杆.id !== null) {
+      g.fillStyle = 'rgba(255,255,255,.18)'; g.beginPath(); g.arc(杆.x, 杆.y, 55, 0, 7); g.fill();
+      const n = Math.hypot(杆.dx, 杆.dy), m = Math.min(n, 55) / (n || 1);
+      g.fillStyle = 'rgba(255,255,255,.45)'; g.beginPath(); g.arc(杆.x + 杆.dx * m, 杆.y + 杆.dy * m, 24, 0, 7); g.fill();
+    }
+    const 键 = 键位();
+    for (const k in 键) {
+      const b = 键[k], 冷 = 我.冷[k], 全 = { 球: R.球.冷却, 冲: R.冲.冷却, 墙: R.墙.冷却 }[k] * R.每秒;
+      g.fillStyle = 瞄.技 === k && 瞄.id !== null ? 'rgba(59,123,224,.6)' : 'rgba(255,255,255,.22)';
+      g.beginPath(); g.arc(b.x, b.y, b.r, 0, 7); g.fill();
+      if (冷 > 0) { g.fillStyle = 'rgba(0,0,0,.35)'; g.beginPath(); g.moveTo(b.x, b.y); g.arc(b.x, b.y, b.r, -Math.PI / 2, -Math.PI / 2 + 6.283 * 冷 / 全); g.fill(); }
+      g.fillStyle = '#fff'; g.font = `${Math.round(b.r * 0.62)}px -apple-system, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(k, b.x, b.y); g.textAlign = 'left';
+    }
+  } else {
+    g.fillStyle = 'rgba(238,244,250,.6)'; g.font = '12px -apple-system, sans-serif'; g.textBaseline = 'bottom';
+    const 冷字 = k => 我.冷[k] > 0 ? (我.冷[k] / R.每秒).toFixed(1) : '好';
+    g.fillText(`WASD 走  鼠标瞄  左键/J 雪球(${冷字('球')})  空格/K 冲刺(${冷字('冲')})  右键/L 冰墙(${冷字('墙')})`, 10, 高 - 8);
+  }
+}
+
+// ---------- 首页 ----------
+function 首页() {
+  if (局 && 局.影) 局.影.terminate();
+  局 = null;
+  卡.innerHTML = `<h1>雪地对决</h1>
+    <p class="小">1v1，三局两胜。打空对面的血就赢一局；90 秒到了比谁血多。<br>
+    雪球要预判；冲刺躲技能；冰墙挡人也挡雪球。<br>钻进草丛对面就看不见你（离得很近或同一丛草除外）；从草里扔雪球会暴露 1 秒。<br>
+    中间每隔一阵出一杯热可可，捡到回 25 血。</p>
+    <p class="小">${触屏 ? '左边按住拖动是摇杆；右边技能键：点一下自动朝对面放，按住拖动自己瞄，松手放。横过来玩更好。' : 'WASD 走，鼠标瞄准；左键或 J 雪球，空格或 K 冲刺，右键或 L 冰墙。'}</p>
+    <p>对手 <select id="选">${对手们.map((x, i) => `<option value="${i}">${x.名}</option>`).join('')}</select></p>
+    <p class="小" id="绩">${战绩文字(对手们[0].名)}</p>
+    <button onclick="开场(对手们[document.getElementById('选').value])">开打</button>`;
+  document.getElementById('选').onchange = e => { document.getElementById('绩').textContent = 战绩文字(对手们[e.target.value].名); };
+  面板.classList.remove('隐');
+}
+首页();
+requestAnimationFrame(帧);
+</script>
+</body>
+</html>
