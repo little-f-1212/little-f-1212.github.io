@@ -350,7 +350,7 @@ async function loadStatus() {
 function trouble() {
   const t = [...(status.problems || [])];
   const late = (iso, min) => iso && Date.now() - Date.parse(iso) > min * 60e3;
-  if (status.state === 'asleep' && late(status.next, 15)) t.push(`该醒没醒（预计 ${utc(status.next, true)}）`);
+  if ((status.state === 'asleep' || status.state === 'dozing') && late(status.next, 15)) t.push(`该醒没醒（预计 ${utc(status.next, true)}）`);
   if (status.state === 'awake' && late(status.since, 4 * 60 + 15)) t.push('醒了 4 小时还没睡，房子可能卡住了');
   return t;
 }
@@ -359,6 +359,7 @@ const stateText = (all) => {
   const bad = !t.length ? '' : all ? t.map((x) => `<div class="bad">${esc(x)}</div>`).join('')
     : ` · <span class="bad">${esc(t[0])}${t.length > 1 ? ` 等 ${t.length} 条` : ''}</span>`;
   return (status.state === 'awake' ? `<span class="on">醒着</span> · ${utc(status.since)} 起`
+    : status.state === 'dozing' ? '打盹中 · 发消息几分钟内会醒'     // 2026-12-06 醒睡改版：打盹算醒着，留言会叫醒它
     : status.state === 'asleep' ? `睡着${status.next ? ` · ${countdown(status.next)}` : ''}` : '还没醒过') + bad;
 };
 function countdown(iso) {                           // 离醒还有多久；页面每分钟刷新时跟着重画，不另开计时器
@@ -837,6 +838,8 @@ function toggleLike(path) {
 //      woke: {unread, online, likes, remembered: [m1…]}, steps: [{at, k, …}]}
 //     潜意识写好印象后再追加一行 {id, impression: {id, weight, gist, keys, text} 或 null}，同一个 id 合在一起
 //     醒着时也追加（2026-12-05）：一醒来 {id, start, woke, live: true}，之后每分钟 {id, steps: [新的几步]}；睡下那行只带没记过的步骤。
+//     醒睡改版（2026-12-06）：打盹接着同一个会话，一段（两次停下之间）一张卡片；how 多 doze（打盹）、cut（醒满 4 小时断一下）；
+//     打盹后被叫醒的那段 woke 是 {doze: alarm|idle|msg|cut|force, unread: 打盹以后他发的条数}。
 //     同一个 id 的几行合在一起，steps 接起来按时间排；没有 end 的就是还醒着
 //     k：say{text} read{path} write/edit{path, add, del, diff} cmd{cmd, out} web{url, title, out} search{q, out}
 //        recall{q, ids} assoc{ids, text} notice{text} msg{text} react private{op: 写|读|列, n}；出错的步骤带 err、out
@@ -943,7 +946,9 @@ function drawOverview() {
     <div><div class="k">备份</div><div class="v">${o.backup ? utc(o.backup, dayOf(o.backup) !== today) : '—'}</div><div class="s">磁盘余 ${o.disk_gb}G</div><div class="s${tok <= 30 ? ' bad' : ''}">令牌 ${tok} 天</div></div>`;
 }
 
-const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下' };
+const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下',
+              doze: '打个盹', cut: '醒满 4 小时，断一下接着' };
+const DOZE = { alarm: '闹钟到了', idle: '半小时没事', msg: '你发了留言', cut: '接着刚才那段', force: '房子叫的' };
 const ICON = { say: '🗣', read: '📖', write: '✏️', edit: '✏️', cmd: '⌨️', web: '🌐', search: '🔍', recall: '💭', assoc: '✨',
                msg: '💬', react: '👀', private: '🔒', error: '⚠️', notice: '🔔' };
 const memLinks = (ids) => (ids || []).map((i) => `<button class="lk" data-mem="${esc(i)}">${esc(i)}</button>`).join('、');
@@ -963,14 +968,14 @@ function wakeCard(w) {
 }
 function wakeBody(w) {
   const i = w.impression, k = w.woke || {};
-  const woke = [`未读 ${k.unread || 0} 条`, k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '',
+  const woke = k.doze ? `打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条` : [`未读 ${k.unread || 0} 条`, k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '',
     k.likes ? `赞了 ${k.likes} 篇` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
   const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
   return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
     ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
     ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s) + (s.err && s.k !== 'cmd' ? ` <span class="bad">出错</span>${fold('看输出', s.out)}` : ''), j)).join('')}
     ${!w.end ? '<div class="st"><span class="t"></span><span>⏳</span><div class="c"><span class="dim">还醒着…</span></div></div>'
-      : row(w.end, '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · 下次 ${utc(w.next, true)} 醒` : ''}</span>`)}</div>`;
+      : row(w.end, w.how === 'doze' || w.how === 'cut' ? '💤' : '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · ${w.how === 'doze' ? '最晚' : '下次'} ${utc(w.next, true)} ${w.how === 'doze' ? '叫' : '醒'}` : ''}</span>`)}</div>`;
 }
 function stepHtml(s) {
   switch (s.k) {
