@@ -99,6 +99,11 @@
   .meta { color: var(--muted); font-size: 11px; margin: 2px 6px 0; }
   .meta .fail { color: var(--danger); font-weight: 600; }
   .msg.sending .bubble, .msg.sending .sticker, .msg.sending .photo { opacity: .65; }
+  /* 看大图（2026-12-07）：点聊天里的图，黑底铺满，双指缩放、拖动、双击放大，点一下收起 */
+  .viewer { position: fixed; inset: 0; z-index: 8; background: #000; display: flex; align-items: center; justify-content: center;
+    touch-action: none; opacity: 0; transition: opacity .2s; }
+  .viewer.open { opacity: 1; }
+  .viewer img { max-width: 100%; max-height: 100%; object-fit: contain; will-change: transform; user-select: none; -webkit-user-select: none; }
   .tag { display: inline-block; background: var(--tag); color: var(--muted); font-size: 11px; padding: 1px 7px; border-radius: 6px; margin-bottom: 3px; }
   .empty { color: var(--muted); text-align: center; margin-top: 30vh; }
 
@@ -242,10 +247,11 @@ const DEMO = location.hash === '#demo';             // 只用假数据看样子�
 const $ = (id) => document.getElementById(id);
 let token = localStorage.getItem('token') || '';
 let target = CHAT, targetTitle = '';
-let msgs = [];                                     // 从 GitHub 读到的消息
+let msgs = DEMO ? [] : JSON.parse(localStorage.getItem('msgs') || '[]');   // 从 GitHub 读到的消息；最近 300 条存手机，打开时先画出来再去对
+let savedMsgs = '';
 let outbox = JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败），刷新也不丢
 let status = {}, profile = JSON.parse(localStorage.getItem('profile') || '{}'), likes = {};
-let shown = [], shownDay = '';                      // 画出来的每条消息的签名、最后一条的日期：后面只多了新消息就只往后追加
+let shown = [], shownIds = [], shownDay = '';       // 画出来的每条消息的签名、是哪条、最后一条的日期：只换变了的、新的往后追加
 
 // ---------- 工具 ----------
 function toast(text) {
@@ -264,7 +270,7 @@ function render(md) {                             // 够用就行的 Markdown：
   let s = esc(md || '').replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
        .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, src) => src.startsWith(IMG_URL)
-         ? `<img class="photo" alt="${alt}" data-src="${src}">` : `<img alt="${alt}" src="${src}">`)
+         ? `<img class="photo" alt="${alt}" data-src="${src}"${photoReady[src] ? ` src="${photoReady[src]}"` : ''}>` : `<img alt="${alt}" src="${src}">`)
        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
        .replace(/(^|[\s(（])(https?:\/\/[^\s<)）]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
        .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
@@ -313,7 +319,9 @@ async function loadMessages(full) {
   if (full) return withOlder(out);
   const byId = new Map(msgs.map((m) => [m.id, m]));          // 只取了最近的：合进已有的，不整份换
   for (const m of out) byId.set(m.id, m);
-  return [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
+  const all = [...byId.values()];                            // 推来先显示的那条，GitHub 上的到了就换掉
+  return all.filter((m) => !m.pushed || !all.some((x) => !x.pushed && x.who === OWNER && sameAt(x.at, m.at)))
+    .sort((a, b) => a.at.localeCompare(b.at));
 }
 // 平时每个话题只取最近 100 条；搜过一次以后，更早的也合进来一起显示
 function withOlder(list) {
@@ -324,7 +332,7 @@ function withOlder(list) {
 // 我看到了它的消息：替我点 👀
 async function markRead() {
   if (DEMO) return;
-  for (const m of msgs.filter((m) => m.who !== ME && !m.eyes.includes(ME))) {
+  for (const m of msgs.filter((m) => m.who !== ME && !m.pushed && !m.eyes.includes(ME))) {
     await gql('mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { clientMutationId } }', { id: m.id });
     m.eyes.push(ME);
   }
@@ -453,11 +461,15 @@ function showChat() {
   $('list').addEventListener('scroll', (e) => { const l = e.target; l._near = l.scrollHeight - l.scrollTop - l.clientHeight < 120; }, { passive: true });
   $('list').onclick = (e) => {
     const el = e.target.closest('.msg'); if (!el || e.target.closest('a')) return;
-    if (el.dataset.lid) return retry(el.dataset.lid);          // 没发出去的：点一下重发
+    if (el.dataset.lid && el.classList.contains('failed')) return retry(el.dataset.lid);   // 没发出去的：点一下重发
+    const pic = e.target.closest('img.photo, .bubble img');
+    if (pic?.src) return openViewer(pic.src);                   // 点图：看大图
+    if (el.dataset.lid) return;
     const n = +el.dataset.issue;
     if (n) setTarget(n, el.dataset.title);                      // 点它另开话题里的消息：回复到那个话题
   };
   drawHeader();
+  if (msgs.length) draw(true);                                 // 先画手机里存的，GitHub 上的取到了再对
   refresh(true);
 }
 
@@ -493,39 +505,47 @@ function drawHeader() {
 function bubble(m) {
   if (m.img && !m.uploaded) return `<img class="photo" src="${m.img}" alt="">`;
   const ph = (m.body || '').trim().match(/^!\[([^\]]*)\]\((\S+)\)$/);
-  if (ph && ph[2].startsWith(IMG_URL)) return `<img class="photo" alt="${esc(ph[1])}" data-src="${esc(ph[2])}">`;
+  if (ph && ph[2].startsWith(IMG_URL)) return `<img class="photo" alt="${esc(ph[1])}" data-src="${esc(ph[2])}"${photoReady[ph[2]] ? ` src="${photoReady[ph[2]]}"` : ''}>`;
   const st = (m.body || '').trim().match(STICKER_RE);
   return st ? `<img class="sticker" src="stickers/${st[2].split('/').pop()}" alt="${esc(st[1])}">` : `<div class="bubble">${render(m.body)}</div>`;
 }
 
+function msgHtml(m) {
+  const mine = m.who === ME;
+  let meta = utc(m.at) + (mine && m.eyes.includes(OWNER) ? ' · 👀' : '');
+  if (m.status === 'sending') meta = '发送中…';
+  if (m.status === 'failed') meta = '<span class="fail">! 没发出去，点一下重发</span>';
+  const tag = m.issue !== CHAT ? `<span class="tag">《${esc(m.title)}》</span>` : '';
+  const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
+  return `<div class="msg ${mine ? 'me' : 'it'} ${m.status || ''}" ${attrs}>${tag}${bubble(m)}<div class="meta">${meta}</div></div>`;
+}
+// 已画的只换变了的那几条（👀、发送状态、推来的和发送中的换成 GitHub 上的），新的接在后面；
+// 条数变少、或者前面多出更早的（位置对不上）才整页重画。force：滚到底
 function draw(force) {
   const list = $('list'); if (!list) return;
   const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
-  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || ''));
-  const same = !force && shown.length <= keys.length && shown.every((k, i) => k === keys[i]);   // 已画的一条没变
-  if (same && shown.length === keys.length) return;
+  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '')), ids = all.map((m) => m.lid || m.id);
+  if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = shownIds = []; return; }
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
-  if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = []; return; }
-  const append = same && shown.length > 0;
-  let html = '', day = append ? shownDay : '';
-  for (const m of append ? all.slice(shown.length) : all) {
+  const els = list.querySelectorAll('.msg');
+  const patch = shown.length > 0 && keys.length >= shown.length && els.length === shown.length
+    && shownIds.every((id, i) => id === ids[i] || /^(push|l\d)/.test(id));   // 同一条，或推来的、发送中的被真的那条换掉
+  let changed = false;
+  if (patch) for (let i = 0; i < shown.length; i++) if (keys[i] !== shown[i]) { els[i].outerHTML = msgHtml(all[i]); changed = true; }
+  if (patch && !changed && keys.length === shown.length) { if (force) list.scrollTop = list.scrollHeight; return; }
+  let html = '', day = patch ? shownDay : '';
+  for (const m of patch ? all.slice(shown.length) : all) {
     if (dayOf(m.at) !== day) { day = dayOf(m.at); html += `<div class="day">${day}（UTC）</div>`; }
-    const mine = m.who === ME;
-    let meta = utc(m.at) + (mine && m.eyes.includes(OWNER) ? ' · 👀' : '');
-    if (m.status === 'sending') meta = '发送中…';
-    if (m.status === 'failed') meta = '<span class="fail">! 没发出去，点一下重发</span>';
-    const tag = m.issue !== CHAT ? `<span class="tag">《${esc(m.title)}》</span>` : '';
-    const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
-    html += `<div class="msg ${mine ? 'me' : 'it'} ${m.status || ''}" ${attrs}>${tag}${bubble(m)}<div class="meta">${meta}</div></div>`;
+    html += msgHtml(m);
   }
-  if (append) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;   // 别的变了（👀、发送状态）才整页重画
-  shown = keys; shownDay = day;
+  if (patch) list.insertAdjacentHTML('beforeend', html); else list.innerHTML = html;
+  shown = keys; shownIds = ids; shownDay = day;
   if (near || force) list.scrollTop = list.scrollHeight;
   loadPhotos(list);
 }
 
 // 聊天图片在私有仓库里：用令牌取回来，转成本页能显示的地址（同一张只取一次）
-const photoCache = {};
+const photoCache = {}, photoReady = {};             // photoReady：已经取回来的，重画那条时直接带上，不闪
 function loadPhotos(root) {
   root.querySelectorAll('img.photo[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰
     const url = img.dataset.src;
@@ -533,12 +553,67 @@ function loadPhotos(root) {
       photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
         { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' } })
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then((b) => URL.createObjectURL(b)));
-      img.src = await photoCache[url];
+      img.src = photoReady[url] = await photoCache[url];
       const l = $('list'); if (l && l.scrollHeight - l.scrollTop - l.clientHeight < 400) l.scrollTop = l.scrollHeight;
     } catch { delete photoCache[url]; img.alt = '图片没加载出来'; }
   });
 }
 function keepBottom() { requestAnimationFrame(() => { const l = $('list'); if (l) l.scrollTop = l.scrollHeight; }); }
+
+// 看大图（2026-12-07）：像微信那样，黑底铺满屏；双指缩放、放大后拖动、双击放大/还原，点一下收起。
+// 用指针事件；挂在 body 上（#app 跟着键盘移动，有 transform），收起就删掉节点
+function openViewer(src) {
+  const v = document.createElement('div');
+  v.className = 'viewer'; v.innerHTML = `<img src="${src}" alt="">`;
+  document.body.appendChild(v);
+  const img = v.firstChild, pts = new Map();
+  let s = 1, tx = 0, ty = 0, start = null, moved = false, lastTap = 0, tapTimer = 0;
+  const apply = (anim) => { img.style.transition = anim ? 'transform .2s' : ''; img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`; };
+  const zoomAt = (k, x, y) => {                    // 以屏幕上 (x, y) 为中心缩放到 k 倍（图的中心在屏幕中心）
+    const cx = innerWidth / 2, cy = innerHeight / 2;
+    tx = x - cx - (x - cx - tx) * k / s; ty = y - cy - (y - cy - ty) * k / s; s = k;
+  };
+  const settle = () => {                           // 缩得比原来小就弹回去；放大了别拖出边
+    if (s <= 1) { s = 1; tx = ty = 0; } else {
+      const mx = Math.max(0, (img.offsetWidth * s - innerWidth) / 2), my = Math.max(0, (img.offsetHeight * s - innerHeight) / 2);
+      tx = Math.min(mx, Math.max(-mx, tx)); ty = Math.min(my, Math.max(-my, ty));
+    }
+    apply(true);
+  };
+  const snap = () => {                             // 一根手指：位置；两根：中点和距离
+    const [a, b] = [...pts.values()];
+    return b ? { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : { d: 0, x: a.x, y: a.y };
+  };
+  v.onpointerdown = (e) => {
+    v.setPointerCapture(e.pointerId);
+    if (!pts.size) moved = false;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); start = { ...snap(), s, tx, ty };
+  };
+  v.onpointermove = (e) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = snap();
+    if (pts.size > 1 || Math.hypot(now.x - start.x, now.y - start.y) > 8) moved = true;
+    if (!moved) return;
+    s = start.s; tx = start.tx + now.x - start.x; ty = start.ty + now.y - start.y;
+    if (pts.size > 1 && start.d) zoomAt(Math.min(6, Math.max(0.6, start.s * now.d / start.d)), now.x, now.y);
+    apply(false);
+  };
+  v.onpointerup = v.onpointercancel = (e) => {
+    if (!pts.delete(e.pointerId)) return;
+    if (pts.size) { start = { ...snap(), s, tx, ty }; return; }   // 抬起一根，剩下那根接着拖
+    if (moved) return settle();
+    const at = performance.now();
+    if (at - lastTap < 300) {                      // 双击：放大 2.5 倍 / 还原
+      clearTimeout(tapTimer); lastTap = 0;
+      if (s > 1) { s = 1; tx = ty = 0; apply(true); } else { zoomAt(2.5, e.clientX, e.clientY); settle(); }
+    } else {                                       // 单击：等一下看是不是双击，不是就收起
+      lastTap = at;
+      tapTimer = setTimeout(() => { v.classList.remove('open'); setTimeout(() => v.remove(), 200); }, 300);
+    }
+  };
+  requestAnimationFrame(() => v.classList.add('open'));
+}
 
 async function refresh(first, full = first) {
   if (!token && !DEMO) return showLogin();
@@ -551,6 +626,8 @@ async function refresh(first, full = first) {
     for (const o of outbox) if (o.status === 'sending' && !o.live) o.status = 'failed';
     saveOutbox();
     draw(first);
+    const j = JSON.stringify(msgs.slice(-300));
+    if (!DEMO && j !== savedMsgs) { try { localStorage.setItem('msgs', j); savedMsgs = j; } catch { /* 存不下就下次打开从 GitHub 取 */ } }
     markRead().catch(() => {});
     ping().catch(() => {});
   } catch (e) { if (e.message !== '401') toast('加载失败：' + e.message.slice(0, 80)); }
@@ -607,7 +684,7 @@ async function deliver(o) {
       if (DEMO) await new Promise((r) => setTimeout(r, 400));
       else await gh(`/repos/${IMG_REPO}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: '图片', content: o.img.split(',')[1] }) })
         .catch((e) => { if (!e.message.startsWith('422')) throw e; });   // 422 = 这个位置已经有图：上次其实传上了、只是没收到回应
-      photoCache[IMG_URL + path] = Promise.resolve(o.img);
+      photoCache[IMG_URL + path] = Promise.resolve(photoReady[IMG_URL + path] = o.img);
       o.body = `![图片](${IMG_URL}${path})`; o.uploaded = true; saveOutbox();
     }
     if (DEMO) { await new Promise((r) => setTimeout(r, 600)); c = { node_id: 'd' + o.lid, created_at: new Date().toISOString() }; demo.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] }); }
@@ -703,6 +780,27 @@ async function pushSync() {                              // 打开页面时：�
   if (!sub) { localStorage.removeItem('push'); return; }   // 被系统收回或在设置里关了：主页上重新开
   if (sub.endpoint !== pushSaved().ep || displayName() !== pushSaved().name) await savePush(sub);
 }
+// 推来的消息（2026-12-07）：房子推送时带着它这几条的全文（太长的不带），sw.js 存一份、开着的页面马上收到。
+// 先显示出来，GitHub 上取到真的那条就换掉（按它发的时间对）；不用等每分钟那次、也不用等切回来整份取完
+const sameAt = (a, b) => a.slice(0, 19) === b.slice(0, 19);
+function takePushed(list) {
+  let got = false;
+  for (const p of list) {
+    if (msgs.some((m) => m.who === OWNER && sameAt(m.at, p.at))) continue;
+    msgs.push({ id: 'push' + p.at, issue: CHAT, title: '聊天', body: p.text, at: p.at, who: OWNER, eyes: [], pushed: true }); got = true;
+  }
+  if (got) { msgs.sort((a, b) => a.at.localeCompare(b.at)); draw(); }
+}
+async function pushedSoFar() {                          // 打开、切回来时：sw.js 存着的取出来，取完就删
+  if (!swReady || !$('list')) return;
+  const c = await caches.open('chat'), r = await c.match('pushed');
+  if (r) { takePushed(await r.json()); await c.delete('pushed'); }
+}
+if (swReady) navigator.serviceWorker.addEventListener('message', (e) => {
+  if (!e.data?.pushed || !$('list')) return;
+  takePushed(e.data.pushed); caches.open('chat').then((c) => c.delete('pushed'));
+  if (document.visibilityState === 'visible') { clearNotes(); refresh(); }   // 正看着：通知收掉，顺手把 GitHub 上的取来
+});
 function clearNotes() { swReady?.then((r) => r.getNotifications()).then((ns) => ns.forEach((n) => n.close())); }
 function drawPush() {
   const el = $('push');
@@ -710,7 +808,7 @@ function drawPush() {
   const btn = (id, t) => `<button class="remark" id="${id}">${t}</button>`;
   el.innerHTML = !canPush ? '<div class="sub">消息提醒：从主屏幕上的图标打开才能开</div>'
     : Notification.permission === 'denied' ? '<div class="sub">消息提醒被关了，到 设置 › 通知 › Ripple 打开</div>'
-    : pushSaved() ? `<div class="sub">消息提醒已开：它发消息手机会响</div>${btn('pushX', '关掉')}`
+    : pushSaved() ? `<div class="sub">消息提醒已开</div>${btn('pushX', '关掉')}`
     : btn('pushGo', '开消息提醒');
   const go = (fn) => () => { el.innerHTML = '<div class="sub">稍等…</div>'; fn().catch((e) => { el.innerHTML = `<div class="sub">没弄成：${esc(e.message.slice(0, 80))}</div>`; }); };
   if ($('pushGo')) $('pushGo').onclick = go(pushOn);
@@ -1248,7 +1346,7 @@ window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0,
 
 // 打开着的时候每分钟刷新一次；切回来时马上刷新
 setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh().then(refreshLiveLog); }, 60 * 1000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) { refresh(false, true); clearNotes(); } });   // 切回来整份对一次、收掉消息提醒
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) { pushedSoFar().catch(() => {}); refresh(false, true); clearNotes(); } });   // 切回来先显示推来的，再整份对一次、收掉消息提醒
 
 // ---------- 假数据（#demo）----------
 const demo = [];
@@ -1325,7 +1423,7 @@ function demoLog() {
 }
 
 if (DEMO || token) showChat(); else showLogin();
-if (token) { clearNotes(); pushSync().catch((e) => console.warn('消息提醒没对上', e)); }
+if (token) { clearNotes(); pushedSoFar().catch(() => {}); pushSync().catch((e) => console.warn('消息提醒没对上', e)); }
 </script>
 </body>
 </html>
