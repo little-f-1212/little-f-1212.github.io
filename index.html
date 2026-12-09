@@ -233,7 +233,7 @@
 <div id="safe"></div>
 
 <script>
-// Issue #1 聊天；#2 他上次打开聊天页的时间（本页写）；#3 它醒着还是睡着（房子写，JSON）；#4 他赞过的笔记（本页写，JSON {路径: 时间}）
+// Issue #1 聊天；#2 他上次打开聊天页的时间（本页写）；#3 它醒着还是睡着（房子写，JSON）；#4 他赞过的动态（本页写，JSON {提交:路径: {at, path, sha, msg, wrote, head}}）
 const OWNER = 'room-1204', REPO = 'home', CHAT = 1, ONLINE = 2, STATUS = 3, LIKES = 4, ME = 'little-f-1212';
 const NOT_CHAT = [ONLINE, STATUS, LIKES];
 const API = 'https://api.github.com';
@@ -908,7 +908,7 @@ function postHtml(n) {
     <div class="pp">${esc(n.path)} · ${what}</div>
     <div class="pbody fold">${n.text.trim() ? render(n.text) : `<span class="dim">${n.del ? `删了 ${n.del} 行，没有新写的` : '（没有文字）'}</span>`}</div>
     <button class="more" style="display:none">展开</button>
-    <div class="pacts"><button class="like" data-path="${esc(n.path)}"></button><button class="talk">💬 聊聊</button><button class="whole">📄 看全文</button></div></div>`;
+    <div class="pacts"><button class="like" data-k="${esc(n.key)}"></button><button class="talk">💬 聊聊</button><button class="whole">📄 看全文</button></div></div>`;
 }
 function drawPosts() {
   const box = $('posts'); if (!box || !feed) return;
@@ -942,7 +942,7 @@ function foldPost(el) {                             // 超过约 8 行才折叠
 }
 function drawLikes() {
   $('posts')?.querySelectorAll('.like').forEach((b) => {
-    const on = !!likes[b.dataset.path];
+    const on = !!likes[b.dataset.k];
     b.classList.toggle('liked', on); b.textContent = on ? '♥ 已赞' : '♡ 赞';
   });
 }
@@ -957,7 +957,7 @@ async function onPostClick(e) {
   const n = feed.posts.find((x) => x.key === post.dataset.k), b = post.querySelector('.pbody');
   if (e.target.closest('.more')) {
     e.target.textContent = b.classList.toggle('fold') ? '展开' : '收起';
-  } else if (e.target.closest('.like')) toggleLike(n.path);
+  } else if (e.target.closest('.like')) toggleLike(n);
   else if (e.target.closest('.talk')) { closeProfile(); setTarget(CHAT); setText(`说的是 ${n.path}\n`); focusBox(); }
   else if (e.target.closest('.whole')) {
     const btn = e.target.closest('.whole'), whole = btn.dataset.on !== '1';
@@ -973,17 +973,20 @@ async function onPostClick(e) {
   }
 }
 
-// 赞：记在 Issue #4（{路径: 时间}），它醒来时会知道上次醒来以后你赞了哪些。再点一次取消
+// 赞：按条记在 Issue #4（键是这条动态的 提交:路径），它醒来时会知道上次醒来以后你赞了哪几条：
+// 哪篇、哪次写的、开头一句，它在家里 git show 那个提交就能看到原文。再点一次取消
 let likeBusy = Promise.resolve();
-function toggleLike(path) {
-  const before = { ...likes };
-  if (likes[path]) delete likes[path]; else likes[path] = new Date().toISOString();
+function toggleLike(n) {
+  const before = { ...likes }, key = n.key;
+  const head = (n.text.split('\n').map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '').slice(0, 40);
+  if (likes[key]) delete likes[key];
+  else likes[key] = { at: new Date().toISOString(), path: n.path, sha: n.sha, msg: n.msg, wrote: n.at, head };
   drawLikes();
   if (DEMO) return;
   likeBusy = likeBusy.then(async () => {
     try {
       const cur = await fetchLikes();                           // 以 GitHub 上的为准再改，别的手机赞的不会被覆盖
-      if (likes[path]) cur[path] = likes[path]; else delete cur[path];
+      if (likes[key]) cur[key] = likes[key]; else delete cur[key];
       await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`, { method: 'PATCH', body: JSON.stringify({ body: JSON.stringify(cur, null, 1) }) });
       likes = cur;
     } catch (e) { likes = before; toast('没赞上：' + e.message.slice(0, 60)); }
@@ -1131,7 +1134,7 @@ function wakeCard(w) {
 function wakeBody(w) {
   const i = w.impression, k = w.woke || {};
   const woke = k.doze ? `打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条` : [`未读 ${k.unread || 0} 条`, k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '',
-    k.likes ? `赞了 ${k.likes} 篇` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
+    k.likes ? `赞了 ${k.likes} 条` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
   const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
   return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
     ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
