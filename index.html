@@ -338,13 +338,20 @@ async function markRead() {
   }
 }
 
-// 记下"他上次打开聊天页的时间"，5 分钟最多写一次
+// 记下他来看的那几段：#2 的正文是 [[从, 到], …]（ISO 时间，最近 100 段）。页面亮着每 2 分钟把这一段的"到"往后挪；
+// 和上一段隔不到 10 分钟算同一段，不然另起一段。关页面那一下记不上，所以"到"会比真走的时候早 0～2 分钟
 async function ping() {
-  if (DEMO) return;
+  if (DEMO || document.visibilityState !== 'visible') return;
   const last = +localStorage.getItem('pinged') || 0;
-  if (Date.now() - last < 5 * 60 * 1000) return;
+  if (Date.now() - last < 2 * 60 * 1000) return;
   localStorage.setItem('pinged', Date.now());
-  await gh(`/repos/${OWNER}/${REPO}/issues/${ONLINE}`, { method: 'PATCH', body: JSON.stringify({ body: new Date().toISOString() }) });
+  const body = ((await gh(`/repos/${OWNER}/${REPO}/issues/${ONLINE}`)).body || '').trim();
+  let v;
+  try { v = JSON.parse(body); } catch { v = body ? [[body, body]] : []; }   // 原来只存一个时间
+  const now = new Date().toISOString();
+  if (v.length && Date.now() - Date.parse(v[v.length - 1][1]) < 10 * 60 * 1000) v[v.length - 1][1] = now;
+  else v.push([now, now]);
+  await gh(`/repos/${OWNER}/${REPO}/issues/${ONLINE}`, { method: 'PATCH', body: JSON.stringify({ body: JSON.stringify(v.slice(-100)) }) });
 }
 
 // 它醒着还是睡着：Issue #3 的正文，房子每次醒来和睡着时更新
@@ -1133,7 +1140,10 @@ function wakeCard(w) {
 }
 function wakeBody(w) {
   const i = w.impression, k = w.woke || {};
-  const woke = k.doze ? `打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条` : [`未读 ${k.unread || 0} 条`, k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '',
+  const came = k.visits ? (k.visits.length ? `你来过 ${k.visits.map(([a, b]) => a === b ? utc(a, true) : `${utc(a, true)}–${dayOf(a) === dayOf(b) ? utc(b) : utc(b, true)}`).join('、')}` : '你没来过')
+    : k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '';   // 12-10 以前的卡片只记了上次上线
+  const woke = k.doze ? [`打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条`, k.visits?.length ? came : ''].filter(Boolean).join(' · ')
+    : [`未读 ${k.unread || 0} 条`, came,
     k.likes ? `赞了 ${k.likes} 条` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
   const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
   return `<div class="wb">${i ? `<div class="imp"><div class="k">印象 ${esc(i.id)} · 在意 ${i.weight} · ${esc((i.keys || []).join(' · '))}</div>${esc(i.text)}</div>` : ''}
@@ -1349,6 +1359,7 @@ window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0,
 
 // 打开着的时候每分钟刷新一次；切回来时马上刷新
 setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh().then(refreshLiveLog); }, 60 * 1000);
+setInterval(() => ping().catch(() => {}), 60 * 1000);   // 看日志页也算来看它（ping 自己管亮没亮着、2 分钟一次）
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) { pushedSoFar().catch(() => {}); refresh(false, true); clearNotes(); } });   // 切回来先显示推来的，再整份对一次、收掉消息提醒
 
 // ---------- 假数据（#demo）----------
