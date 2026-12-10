@@ -1140,7 +1140,7 @@ function wakeCard(w) {
 }
 function wakeBody(w) {
   const i = w.impression, k = w.woke || {};
-  const came = k.visits ? (k.visits.length ? `你来过 ${k.visits.map(([a, b]) => a === b ? utc(a, true) : `${utc(a, true)}–${dayOf(a) === dayOf(b) ? utc(b) : utc(b, true)}`).join('、')}` : '')
+  const came = k.visits ? (k.visits.length ? `你来过 ${k.visits.map(([a, b]) => { b = new Date(Math.max(Date.parse(b), Date.parse(a) + 120e3)).toISOString(); return `${utc(a, true)}–${dayOf(a) === dayOf(b) ? utc(b) : utc(b, true)}`; }).join('、')}` : '')
     : k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '';   // 12-10 以前的卡片只记了上次上线
   const woke = k.doze ? `打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条`
     : [`未读 ${k.unread || 0} 条`, came,
