@@ -1140,9 +1140,9 @@ function wakeCard(w) {
 }
 function wakeBody(w) {
   const i = w.impression, k = w.woke || {};
-  const came = k.visits ? (k.visits.length ? `你来过 ${k.visits.map(([a, b]) => a === b ? utc(a, true) : `${utc(a, true)}–${dayOf(a) === dayOf(b) ? utc(b) : utc(b, true)}`).join('、')}` : '你没来过')
+  const came = k.visits ? (k.visits.length ? `你来过 ${k.visits.map(([a, b]) => a === b ? utc(a, true) : `${utc(a, true)}–${dayOf(a) === dayOf(b) ? utc(b) : utc(b, true)}`).join('、')}` : '')
     : k.online ? `你 ${span(Date.parse(w.start) - Date.parse(k.online))}前上线` : '';   // 12-10 以前的卡片只记了上次上线
-  const woke = k.doze ? [`打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条`, k.visits?.length ? came : ''].filter(Boolean).join(' · ')
+  const woke = k.doze ? `打盹后被叫醒（${DOZE[k.doze] || k.doze}） · 新留言 ${k.unread || 0} 条`
     : [`未读 ${k.unread || 0} 条`, came,
     k.likes ? `赞了 ${k.likes} 条` : '', k.remembered?.length ? `记得 ${memLinks(k.remembered)}` : ''].filter(Boolean).join(' · ');
   const row = (at, icon, html, s) => `<div class="st"${s === undefined ? '' : ` data-s="${s}"`}><span class="t">${hms(at)}</span><span>${icon}</span><div class="c">${html}</div></div>`;
