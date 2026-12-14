@@ -266,16 +266,20 @@ const utc = (iso, withDay) => {                   // 时间一律 UTC
 const dayOf = (iso) => new Date(iso).toISOString().slice(0, 10);
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function render(md) {                             // 够用就行的 Markdown：代码块、行内代码、图片、链接、粗体、标题、换行
-  const blocks = [];
+  // 生成的标签先收进 tags、原地留个记号，后面的规则碰不到它（2026-12-14：原来图片说明里的网址会被自动链接再套一层，
+  // <a href="… 插进 alt 里把属性截断，后面的字就成了 img 的属性，能写出 onerror 执行脚本，页面里存着他的令牌）
+  const blocks = [], tags = [];
+  const tag = (html) => `\u0001${tags.push(html) - 1}\u0001`;
   let s = esc(md || '').replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
-  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, src) => src.startsWith(IMG_URL)
-         ? `<img class="photo" alt="${alt}" data-src="${src}"${photoReady[src] ? ` src="${photoReady[src]}"` : ''}>` : `<img alt="${alt}" src="${src}">`)
-       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-       .replace(/(^|[\s(（])(https?:\/\/[^\s<)）]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => tag(`<code>${c}</code>`))
+       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, src) => tag(src.startsWith(IMG_URL)
+         ? `<img class="photo" alt="${alt}" data-src="${src}"${photoReady[src] ? ` src="${photoReady[src]}"` : ''}>` : `<img alt="${alt}" src="${src}">`))
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, url) => tag(`<a href="${url}" target="_blank" rel="noopener">${t}</a>`))
+       .replace(/(^|[\s(（])(https?:\/\/[^\s<)）\u0000\u0001]+)/g, (_, pre, url) => pre + tag(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`))
        .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
        .replace(/^#{1,6} +(.+)$/gm, '<b>$1</b>')
        .replace(/\n/g, '<br>');
+  while (/\u0001\d+\u0001/.test(s)) s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => tags[i]);   // 链接文字里可能还有收起来的行内代码
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
 }
 const STICKER_RE = /^!\[([^\]]*)\]\((https:\/\/little-f-1212\.github\.io\/stickers\/[a-z]+\.png)\)$/;
@@ -877,17 +881,17 @@ async function fillFeed(n) {
 }
 // 一个提交里改到的笔记：[{key, sha, path, msg, at, add, del, text, isNew}]
 async function commitDetail(sha) {
-  if (!commitCache[sha]) {
-    const c = DEMO ? demoDetail(sha) : await gh(`/repos/${OWNER}/${REPO}/commits/${sha}`);
-    commitCache[sha] = { msg: c.commit.message.split('\n')[0], at: c.commit.committer.date,
-      files: c.files.filter((f) => NOTE_DIRS.some((d) => f.filename.startsWith(d + '/')) && f.filename.endsWith('.md') && f.status !== 'removed')
+  let c = commitCache[sha];                         // 这次要的用局部变量：比缓存里 300 条都旧的，存进去马上又被挤掉（2026-12-14）
+  if (!c) {
+    const g = DEMO ? demoDetail(sha) : await gh(`/repos/${OWNER}/${REPO}/commits/${sha}`);
+    c = commitCache[sha] = { msg: g.commit.message.split('\n')[0], at: g.commit.committer.date,
+      files: g.files.filter((f) => NOTE_DIRS.some((d) => f.filename.startsWith(d + '/')) && f.filename.endsWith('.md') && f.status !== 'removed')
         .map((f) => ({ path: f.filename, add: f.additions, del: f.deletions, isNew: f.status === 'added', big: f.patch === undefined,
           text: (f.patch || '').split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n') })) };
     const keep = Object.entries(commitCache).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, COMMIT_KEEP);
     commitCache = Object.fromEntries(keep);
     try { localStorage.setItem('commitCache', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
   }
-  const c = commitCache[sha];
   return c.files.map((f) => ({ ...f, key: `${sha}:${f.path}`, sha, msg: c.msg, at: c.at }));
 }
 // 再打开主页：只取每个文件夹最新一页，没见过的提交加进来。接不上（新的超过一页）返回 false
@@ -988,12 +992,13 @@ function toggleLike(n) {
   const head = (n.text.split('\n').map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '').slice(0, 40);
   if (likes[key]) delete likes[key];
   else likes[key] = { at: new Date().toISOString(), path: n.path, sha: n.sha, msg: n.msg, wrote: n.at, head };
+  const want = likes[key];                                      // 点的那一刻是赞还是取消：排队时 likes 会被前一个请求换掉（2026-12-14：连点两个，第二个丢了）
   drawLikes();
   if (DEMO) return;
   likeBusy = likeBusy.then(async () => {
     try {
       const cur = await fetchLikes();                           // 以 GitHub 上的为准再改，别的手机赞的不会被覆盖
-      if (likes[key]) cur[key] = likes[key]; else delete cur[key];
+      if (want) cur[key] = want; else delete cur[key];
       await gh(`/repos/${OWNER}/${REPO}/issues/${LIKES}`, { method: 'PATCH', body: JSON.stringify({ body: JSON.stringify(cur, null, 1) }) });
       likes = cur;
     } catch (e) { likes = before; toast('没赞上：' + e.message.slice(0, 60)); }
@@ -1075,10 +1080,12 @@ async function loadDay(d) {
   for (const o of Object.values(byId)) o.steps.sort((a, b) => a.at.localeCompare(b.at));
   dayCache[d] = { w: Object.values(byId).filter((r) => r.start), h };
 }
-async function ensureWakes(n) {                     // 取够 n 次醒来：一天一天往前取
+async function ensureWakes(n) {                     // 取够 n 次醒来：从最新一天往前一天天数，没取的先取
+  let got = 0;                                      // （2026-12-14：原来数全部缓存，往回翻过再打开，最新两天被清掉了也不取）
   for (const d of logData.days) {
-    if (wakesList().length >= n) return;
+    if (got >= n) return;
     await loadDay(d);
+    got += dayCache[d].w.length;
   }
 }
 
@@ -1119,8 +1126,8 @@ function drawOverview() {
 }
 
 const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下',
-              doze: '打个盹', cut: '醒满 4 小时，断一下接着' };
-const DOZE = { alarm: '闹钟到了', idle: '半小时没事', msg: '你发了留言', cut: '接着刚才那段', force: '房子叫的' };
+              doze: '打个盹', cut: '醒满 4 小时，断一下接着', crash: '房子断了（服务器重启之类），接着' };
+const DOZE = { alarm: '闹钟到了', idle: '半小时没事', msg: '你发了留言', cut: '接着刚才那段', force: '房子叫的', crash: '房子断了，接着刚才那段' };
 const ICON = { say: '🗣', read: '📖', write: '✏️', edit: '✏️', cmd: '⌨️', web: '🌐', search: '🔍', recall: '💭', assoc: '✨',
                msg: '💬', react: '👀', private: '🔒', error: '⚠️', notice: '🔔' };
 const memLinks = (ids) => (ids || []).map((i) => `<button class="lk" data-mem="${esc(i)}">${esc(i)}</button>`).join('、');
@@ -1150,7 +1157,7 @@ function wakeBody(w) {
     ${row(w.start, '🌅', `<span class="dim">醒来看到：${woke}</span>`)}
     ${w.steps.map((s, j) => row(s.at, ICON[s.k] || '•', stepHtml(s) + (s.err && s.k !== 'cmd' ? ` <span class="bad">出错</span>${fold('看输出', s.out)}` : ''), j)).join('')}
     ${!w.end ? '<div class="st"><span class="t"></span><span>⏳</span><div class="c"><span class="dim">还醒着…</span></div></div>'
-      : row(w.end, w.how === 'doze' || w.how === 'cut' ? '💤' : '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · ${w.how === 'doze' ? '最晚' : '下次'} ${utc(w.next, true)} ${w.how === 'doze' ? '叫' : '醒'}` : ''}</span>`)}</div>`;
+      : row(w.end, ['doze', 'cut', 'crash'].includes(w.how) ? '💤' : '🌙', `<span class="dim">${HOW[w.how] || '睡了'}${w.error ? '：' + esc(w.error) : ''}${w.next ? ` · ${w.how === 'doze' ? '最晚' : '下次'} ${utc(w.next, true)} ${w.how === 'doze' ? '叫' : '醒'}` : ''}</span>`)}</div>`;
 }
 function stepHtml(s) {
   switch (s.k) {
