@@ -121,37 +121,34 @@
     width: 100%; resize: none; min-height: 36px; max-height: 30vh; padding: 6px 38px 6px 14px; border-radius: 18px; display: block;
     background: var(--field); border: 1px solid var(--line); outline: none; font: inherit; line-height: 22px; color: var(--text);
   }
-  .box::placeholder { color: var(--muted); }
   .send { width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--accent); color: #fff; flex-shrink: 0; display: grid; place-items: center; padding: 0; transition: opacity .15s; }
   .send[hidden], .icon-btn[hidden] { display: none; }
   .pic svg { width: 26px; height: 26px; color: var(--muted); }
   #mic { position: absolute; right: 3px; bottom: 0; touch-action: none; -webkit-touch-callout: none;
     -webkit-user-select: none; user-select: none; border-radius: 50%; color: var(--muted); cursor: pointer; }
   #mic svg { width: 21px; height: 21px; pointer-events: none; }
-  #composer.active .box { border-color: var(--accent); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  #composer.active #mic { color: var(--accent); }
+  #composer.pressing .box, #composer.active .box {
+    caret-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  #composer.active .box { color: transparent; -webkit-text-fill-color: transparent; pointer-events: none; }
+  #composer.active #mic { opacity: 0; }
   #composer:not(.scrollable) .box { touch-action: none; }
   @media (pointer: coarse) {
     #composer:not(.scrollable) { touch-action: none; }
-    #composer:not(.scrollable) .box:not(:focus) { pointer-events: none; }
+    #composer:not(.draft) .box:not(:focus) { pointer-events: none; }
   }
-  #voiceHud { position: absolute; left: 50%; top: 45%; transform: translate(-50%,-50%); z-index: 6;
-    pointer-events: none; padding: 16px 22px; text-align: center; border-radius: 20px; color: white;
-    background: rgba(36,30,27,.97); font-size: 14px; width: max-content; max-width: min(86%, 440px); }
-  #voiceHud.cancel { background: #ae4238; }
-  #voiceWords:not(:empty) { max-height: min(24vh, 120px); overflow: hidden; overflow-wrap: anywhere; margin: 8px 0; font-size: 17px; }
-  #voiceTime { display: block; overflow: hidden; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 19px; }
-  #voiceTime.running { height: 1.5em; }
-  #voiceTime.running span { display: block; white-space: pre; line-height: 1.5em; animation: seconds 60s steps(60) forwards; }
-  @keyframes seconds { to { transform: translateY(-90em); } }
-  .waves { display: flex; height: 32px; align-items: center; justify-content: center; gap: 4px; margin: 1px 0 8px; }
-  .waves i { width: 4px; height: 80%; background: currentColor; border-radius: 3px; animation: wave .6s ease-in-out infinite alternate; }
-  .waves i:nth-child(2n) { animation-delay: -.4s; height: 58%; }
-  .waves i:nth-child(3n) { animation-delay: -.2s; }
-  .waves i:first-child, .waves i:last-child { height: 38%; }
-  @keyframes wave { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
-  @media (prefers-reduced-motion: reduce) { .waves i { animation: none; } }
-  #voiceHud:not(.recording) .waves { display: none; }
+  #voiceHud { position: absolute; inset: 1px; border-radius: 17px; background: var(--field); color: var(--accent);
+    pointer-events: none; display: flex; align-items: center; justify-content: center; gap: 3px; }
+  #voiceHud[hidden] { display: none; }
+  #voiceHud.cancel { color: var(--danger); }
+  #voiceHud i { width: 3px; height: 22px; border-radius: 3px; background: currentColor;
+    transform: scaleY(.14); transition: transform 85ms ease-out; }
+  #voiceHud.waiting i { animation: breathe .68s ease-in-out infinite alternate; }
+  @keyframes breathe { to { transform: scaleY(.47); } }
+  @media (prefers-reduced-motion: reduce) {
+    #voiceHud.waiting i { animation: none; }
+    #voiceHud i { transition: none; }
+  }
   #voiceSetup { width: min(350px, 92vw); padding: 20px; border-radius: 20px; color: var(--text);
     border: 1px solid var(--line); background: var(--bg); max-height: 85dvh; overflow: auto; }
   #voiceSetup::backdrop { background: rgba(0,0,0,.35); }
@@ -469,8 +466,10 @@ function showChat() {
       <div class="row">
         <button class="icon-btn" id="stk" aria-label="表情"><img src="stickers/happy.png" alt=""></button>
         <div id="composer">
-          <textarea class="box" id="box" rows="1" placeholder="轻点打字，按住说话" aria-label="消息，轻点打字，按住说话" enterkeyhint="send"></textarea>
-          <button class="icon-btn" id="mic" aria-label="按住说话，轻点设置语音输入" title="按住说话，轻点设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg></button>
+          <textarea class="box" id="box" rows="1" aria-label="消息" enterkeyhint="send"></textarea>
+          <button class="icon-btn" id="mic" aria-label="按住说话，轻点设置语音输入"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg></button>
+          <div id="voiceHud" aria-hidden="true" hidden>${Array.from({ length: 29 }, (_, i) =>
+            `<i style="animation-delay:-${Math.abs(i - 14) * 90}ms"></i>`).join('')}</div>
         </div>
         <button class="icon-btn pic" id="pic" aria-label="发图片或视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg></button>
         <input type="file" id="file" accept="image/*,video/*" hidden>
@@ -478,18 +477,14 @@ function showChat() {
       </div>
       <div class="stickers" id="panel">${STICKERS.map(([n, l]) => `<button data-n="${n}" data-l="${l}"><img src="stickers/${n}.png" alt="">${l}</button>`).join('')}</div>
     </footer>
-    <div id="voiceHud" role="status" hidden>
-      <div class="waves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-      <span id="voiceTime" aria-hidden="true"></span><div id="voiceWords"></div><span id="voiceHint"></span>
-    </div>
     <dialog id="voiceSetup" aria-labelledby="voiceTitle">
       <h2 id="voiceTitle">语音转文字</h2>
       <p>按住输入框说话，松开填入文字，上滑取消。一次最多 60 秒，点发送才会发给对方。</p>
       <select id="voiceMode" aria-label="识别方式">
-        <option value="live">实时识别 · 普通话</option>
+        <option value="live">本机实时识别 · 普通话</option>
         <option value="file">松手转写 · 硅基流动</option>
       </select>
-      <p id="liveNote">由浏览器的语音服务边听边转，可能联网处理语音。上滑会丢弃本次文字。</p>
+      <p id="liveNote">首次加载约 25 MB，之后可复用缓存。语音只在本机识别，无需密钥。</p>
       <div id="fileOptions" hidden>
         <p>松手后录音会发给硅基流动的 SenseVoiceSmall。请在<a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">硅基流动</a>实名后新建 API 密钥。密钥只保存在本机浏览器。</p>
         <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -505,6 +500,7 @@ function showChat() {
   box.onfocus = () => { if ($('panel').classList.contains('open')) closing = true; follow(); };   // 表情栏等键盘盖住了再收
   box.onblur = () => follow();
   box.onkeydown = (e) => {                                     // 回车就是发送（拼音还没选字时的回车不算）
+    if (box.readOnly) { e.preventDefault(); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); submit(); }
   };
   $('send').onclick = () => { submit(); focusBox(); };
@@ -557,6 +553,7 @@ function text() { return $('box').value.trim(); }
 function syncBox() {                               // 有字才出发送键，没字时那个位置是发图
   const box = $('box'), has = !!text();
   $('send').hidden = !has; $('pic').hidden = has;
+  $('composer').classList.toggle('draft', !!box.value);
   box.style.height = 'auto'; box.style.height = box.scrollHeight + 2 + 'px';
   $('composer').classList.toggle('scrollable', box.scrollHeight > box.clientHeight + 1);
 }
@@ -564,7 +561,7 @@ function setText(t) { const box = $('box'); box.value = t; syncBox(); box.setSel
 function focusBox() { const box = $('box'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
 function submit() { const t = text(); if (t) { cancelVoice(); setText(''); send(t); } }
 
-// ---------- 语音输入（默认实时预览，松手后才写入草稿；另保留整段转写）----------
+// ---------- 语音输入（默认本机边录边识别，松手后写入草稿；另保留整段转写）----------
 let cancelVoice = () => {};
 window.addEventListener('pagehide', () => cancelVoice());
 window.addEventListener('blur', () => cancelVoice());
@@ -640,28 +637,37 @@ function voiceSettings(available) {
       if (key) localStorage.setItem(keyName, key);
       localStorage.setItem('voiceMode', mode.value);
     } catch { error.textContent = '本机无法保存设置，请检查浏览器存储'; return; }
-    dialog.close(); toast('已保存，按住输入框说话');
+    dialog.close(); toast('已保存');
   };
   input.onkeydown = (e) => { if (e.key === 'Enter') $('voiceSave').click(); };
   return { open, current, key: () => localStorage.getItem(keyName) };
 }
 
-// 轻点、长按和移动共用一次手势。已聚焦时保留原生落光标、选字和多行滚动。
-function bindVoiceHold({ begin, slide, release, cancel, settings }) {
+// 按下即隐藏光标。只有长按成立才锁住编辑和收键盘，轻点仍能定位、选字。
+function bindVoiceHold({ begin, slide, release, cancel, settings, flush }) {
   const field = $('composer'), mic = $('mic'), box = $('box');
   let press = null, composing = false, swallow = false;
-  box.addEventListener('compositionstart', () => { composing = true; abandon(); });
-  box.addEventListener('compositionend', () => { composing = false; });
+  box.addEventListener('compositionstart', () => { composing = true; if (press) abandon(); });
+  box.addEventListener('compositionend', () => { composing = false; queueMicrotask(flush); });
   function clear() {
     if (!press) return;
     clearTimeout(press.timer); press = null;
+    field.classList.remove('pressing');
+    box.readOnly = false;
+    queueMicrotask(flush);
   }
   function abandon() { clear(); cancel(); }
-  function down(id, x, y, icon, focused) {
-    press = { id, x, y, icon, focused };
+  function down(id, x, y, icon, focusOnTap) {
+    const pos = box.selectionEnd, scroll = box.scrollTop;
+    press = { id, x, y, icon, focusOnTap };
+    field.classList.add('pressing');
     press.timer = setTimeout(() => {
       press.held = true; swallow = true;
-      begin();
+      box.readOnly = true;
+      box.blur();
+      box.setSelectionRange(pos, pos);
+      box.scrollTop = scroll;
+      begin(pos);
     }, 230);
   }
   function move(x, y) {
@@ -672,7 +678,7 @@ function bindVoiceHold({ begin, slide, release, cancel, settings }) {
     const p = press; clear();
     if (p.held) release();
     else if (p.icon) settings();
-    else if (!p.focused) focusBox();
+    else if (p.focusOnTap) focusBox();
   }
   field.onpointerdown = (e) => {
     if (press || !e.isPrimary) { abandon(); return; }
@@ -680,9 +686,11 @@ function bindVoiceHold({ begin, slide, release, cancel, settings }) {
     if (e.button !== 0 || composing) return;
     const icon = !!e.target.closest('#mic'), focused = document.activeElement === box;
     if (!icon && focused && box.selectionStart !== box.selectionEnd) return;
-    if (icon || !focused) { e.preventDefault(); swallow = true; }
+    const focusOnTap = !focused && !box.value;
+    if (icon || focusOnTap) { e.preventDefault(); swallow = true; }
+    else if (!focused && e.pointerType === 'touch') box.readOnly = true;
     e.target.setPointerCapture(e.pointerId);
-    down(e.pointerId, e.screenX, e.screenY, icon, focused);
+    down(e.pointerId, e.screenX, e.screenY, icon, focusOnTap);
   };
   field.onpointermove = (e) => { if (press?.id === e.pointerId) move(e.screenX, e.screenY); };
   field.onpointerup = (e) => {
@@ -691,7 +699,9 @@ function bindVoiceHold({ begin, slide, release, cancel, settings }) {
     if (press) up();
   };
   field.onpointercancel = field.onlostpointercapture = (e) => { if (press?.id === e.pointerId) abandon(); };
-  field.oncontextmenu = (e) => { if (press?.held || e.target === mic) e.preventDefault(); };
+  field.oncontextmenu = (e) => { if (press || swallow || e.target === mic) e.preventDefault(); };
+  box.addEventListener('focus', () => { if (box.readOnly) box.blur(); });
+  box.addEventListener('beforeinput', (e) => { if (box.readOnly) e.preventDefault(); });
   field.addEventListener('touchstart', (e) => { if (e.touches.length > 1) abandon(); }, { passive: true });
   field.addEventListener('touchmove', (e) => { if (press?.held && e.cancelable) e.preventDefault(); }, { passive: false });
   // iOS 上长按松手后不能再触发一次轻点，否则会把键盘顶起来。
@@ -704,140 +714,196 @@ function bindVoiceHold({ begin, slide, release, cancel, settings }) {
   };
   mic.onkeyup = (e) => { if (e.key === ' ' && press?.id === 'space') { e.preventDefault(); up(); } };
   mic.onblur = () => { if (press?.id === 'space') abandon(); };
-  return abandon;
+  return { abandon, editing: () => composing || !!press };
 }
 
 function setupVoice() {
-  const field = $('composer'), box = $('box'), hud = $('voiceHud'), hint = $('voiceHint');
-  const preview = $('voiceWords'), time = $('voiceTime');
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const config = voiceSettings(!!Recognition);
-  const retry = '实时识别未返回文字，可轻点麦克风切换识别方式';
-  let active = null;
+  const field = $('composer'), box = $('box'), hud = $('voiceHud');
+  const bars = Array.from(hud.children), middle = Math.floor(bars.length / 2);
+  const local = !!(window.AudioWorkletNode && window.AudioContext && window.Worker &&
+    window.WebAssembly && window.DecompressionStream && window.crypto?.subtle);
+  const config = voiceSettings(local);
+  const retry = '本机识别未就绪，请重试或轻点麦克风切换方式';
+  let active = null, worker = null, serial = 0;
+  const sessions = new Map();
+
+  function engine() {
+    if (worker) return worker;
+    const w = worker = new Worker('voice/worker.js');
+    function failed() {
+      if (worker !== w) return;
+      worker = null; w.terminate();
+      for (const s of sessions.values()) if (s.live) finish(s, retry);
+    }
+    w.onerror = failed;
+    w.onmessage = ({ data }) => {
+      if (worker !== w) return;
+      if (data.type === 'error') return failed();
+      const s = sessions.get(data.id);
+      if (s && data.type === 'result') {
+        s.words = data.text;
+        flush();
+      }
+    };
+    return w;
+  }
+
+  // 已使用语音的设备空闲时提前准备模型，不申请麦克风权限。
+  if (!DEMO && config.current() === 'live' && !navigator.connection?.saveData &&
+      (config.key() || localStorage.getItem('voiceMode') === 'live')) {
+    const warm = () => {
+      if (!document.hidden && config.current() === 'live') { try { engine(); } catch {} }
+    };
+    if (window.requestIdleCallback) requestIdleCallback(warm);
+    else setTimeout(warm, 800);
+  }
+
+  function wave(s, samples) {
+    let sum = 0;
+    for (const v of samples) sum += v * v;
+    const level = Math.min(1, Math.sqrt(Math.sqrt(sum / samples.length) * 6));
+    s.levels.unshift(level);
+    if (s.levels.length > middle + 1) s.levels.pop();
+    hud.classList.remove('waiting');
+    bars.forEach((bar, i) => {
+      const distance = Math.abs(i - middle);
+      const height = (s.levels[distance] || 0) * (1 - (distance / (middle + 1)) ** 2);
+      bar.style.transform = `scaleY(${.14 + .86 * height})`;
+    });
+  }
+
+  function hide() {
+    field.classList.remove('active');
+    hud.hidden = true; hud.className = '';
+  }
+  function closeAudio(s) {
+    clearTimeout(s.flushTimer);
+    if (s.node) { s.node.port.onmessage = null; s.node.port.close(); s.node = null; }
+    if (s.audio) { s.audio.close().catch(() => {}); s.audio = null; }
+  }
   function stopMic(s) {
     clearTimeout(s.limit);
     if (s.recorder?.state === 'recording') s.recorder.stop();
-    s.stream?.getTracks().forEach((t) => t.stop());
-  }
-  function hide() {
-    field.classList.remove('active'); hud.hidden = true; hud.className = '';
-    time.className = ''; time.textContent = ''; preview.textContent = '';
+    s.stream?.getTracks().forEach(t => t.stop());
   }
   function finish(s, note) {
-    if (active !== s) return;
-    active = null;
+    if (!sessions.delete(s.id)) return;
+    if (active === s) { active = null; hide(); }
     clearTimeout(s.deadline);
-    s.request?.abort(); stopMic(s);
-    if (s.speech && !s.ended) { try { s.speech.abort(); } catch {} }
-    hide();
+    s.request?.abort();
+    if (s.live && s.start && !s.sent) worker?.postMessage({ type: 'cancel', id: s.id });
+    stopMic(s); closeAudio(s);
     if (note) toast(note);
+    if (sessions.size) queueMicrotask(flush);
   }
   function cancel() { if (active) finish(active); }
-  function update(s) {
-    hud.classList.toggle('cancel', s.cancel);
-    hud.classList.toggle('recording', !!s.start && !s.full && !s.ended);
-    hint.textContent = s.cancel ? '松开取消' : s.full ? '已录满 60 秒，松开填入' :
-      s.ended ? '识别已结束，松开填入' : s.start ? '松开填入 · 上滑取消' : '正在开启麦克风…';
+
+  // 首次下载模型时可能连说几段。按松手顺序回填，避开拼音组词、选字和下一次长按。
+  function flush() {
+    if (gesture.editing() || !box.isConnected) return;
+    for (const s of sessions.values()) {
+      if (!s.released || s.words === undefined) break;
+      if (!s.words) { finish(s, '没有听清，请再说一次'); continue; }
+      const keep = document.activeElement === box || s.draft !== box.value;
+      const scroll = box.scrollTop;
+      let pos = s.pos;
+      if (!box.value.startsWith(s.draft.slice(0, pos))) {
+        const suffix = s.draft.slice(pos);
+        pos = box.value.endsWith(suffix) ? box.value.length - suffix.length : box.selectionEnd;
+      }
+      box.setRangeText(s.words, pos, pos, keep ? 'preserve' : 'end');
+      syncBox();
+      box.scrollTop = keep ? scroll : box.scrollHeight;
+      finish(s);
+      for (const next of sessions.values()) {
+        if (next.pos >= pos) next.pos += s.words.length;
+        next.draft = box.value;
+      }
+    }
+  }
+  function endStream(s) {
+    if (!sessions.has(s.id) || s.sent) return;
+    s.sent = true;
+    closeAudio(s);
+    worker.postMessage({ type: 'finish', id: s.id });
+  }
+  function stopRecording(s) {
+    if (s.stopping) return;
+    s.stopping = true;
+    if (s.live) {
+      s.node.port.postMessage('flush');
+      // 部分浏览器断开音轨后不再派发最后一次音频事件。
+      s.flushTimer = setTimeout(() => endStream(s), 100);
+    }
+    stopMic(s);
   }
   function started(s) {
-    if (active !== s || s.start || s.released) return;
-    clearTimeout(s.deadline); s.start = performance.now(); update(s);
-    // 用 CSS 的秒表显示时长，识别和终止都由事件驱动。
-    const digits = document.createElement('span');
-    digits.textContent = Array.from({ length: 61 }, (_, i) => i === 60 ? '1:00' : `0:${pad(i)}`).join('\n');
-    time.className = 'running'; time.replaceChildren(digits);
+    clearTimeout(s.deadline);
+    s.start = performance.now();
     s.limit = setTimeout(() => {
       if (active !== s) return;
-      s.full = true; time.className = ''; time.textContent = '1:00'; update(s);
-      if (s.speech) stopSpeech(s); else stopMic(s);
+      stopRecording(s);
+      hud.classList.remove('waiting');
+      for (const bar of bars) bar.style.transform = '';
     }, 60000);
   }
-  // 松手时立即填入已识别的部分。最后几个字稍后到达时，只更新这一次插入的范围。
-  function fill(s, words) {
-    if (active !== s || !words || !box.isConnected || s.inserted === words) return;
-    if (s.inserted) {
-      if (box.value !== s.written || box.selectionStart !== s.end || box.selectionEnd !== s.end) return finish(s);
-    } else {
-      s.pos = box.value === s.draft ? s.pos : box.value.length;
-      s.end = s.pos;
-    }
-    box.setRangeText(words, s.pos, s.end, 'end'); syncBox();
-    s.inserted = words; s.end = s.pos + words.length; s.written = box.value;
-    box.scrollTop = box.scrollHeight; hide();
+
+  async function listen(s) {
+    const audio = s.audio = new AudioContext();
+    await Promise.all([audio.resume(), audio.audioWorklet.addModule('voice/mic.js')]);
+    if (active !== s) return;
+    const node = s.node = new AudioWorkletNode(audio, 'voice-input', {
+      numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit'
+    });
+    node.onprocessorerror = () => finish(s, retry);
+    node.port.onmessage = ({ data }) => {
+      if (!sessions.has(s.id) || s.sent) return;
+      if (!data) return endStream(s);
+      if (!s.stopping) wave(s, data);
+      worker.postMessage({ type: 'samples', id: s.id, samples: data }, [data.buffer]);
+    };
+    worker.postMessage({ type: 'start', id: s.id, sampleRate: audio.sampleRate });
+    s.source = audio.createMediaStreamSource(s.stream);
+    s.source.connect(node);
+    started(s);
+    try { localStorage.setItem('voiceMode', 'live'); } catch {}
   }
-  function stopSpeech(s) {
-    if (s.stopping || s.ended) return;
-    s.stopping = true;
-    try { s.speech.stop(); } catch { finish(s, s.inserted ? '' : retry); }
-  }
-  function speechEnded(s) {
-    if (active !== s || s.ended) return;
-    s.ended = true; clearTimeout(s.limit);
-    if (s.released || !s.words) return finish(s, s.inserted ? '' : retry);
-    time.className = ''; time.textContent = ''; update(s);
-  }
-  function listen(s) {
-    try {
-      const speech = s.speech = new Recognition();
-      speech.lang = 'zh-CN'; speech.continuous = true; speech.interimResults = true;
-      speech.onstart = speech.onaudiostart = () => started(s);
-      speech.onresult = (e) => {
-        if (active !== s) return;
-        started(s);
-        // results 包括之前的整句和当前临时结果，逐次用最新快照替换预览，避免重复。
-        const words = Array.from(e.results, (r) => r[0]?.transcript || '').join('').trim();
-        if (!words) return;
-        s.words = words;
-        if (s.released) fill(s, words);
-        else { preview.textContent = words; preview.scrollTop = preview.scrollHeight; }
-      };
-      speech.onerror = (e) => {
-        if (active !== s) return;
-        if (s.words && !s.released) return speechEnded(s);
-        const denied = e.error === 'not-allowed' || e.error === 'service-not-allowed';
-        finish(s, s.inserted ? '' : denied ? '请允许麦克风和语音识别，或轻点麦克风切换方式' : retry);
-      };
-      speech.onend = () => speechEnded(s);
-      speech.start();
-    } catch { finish(s, retry); }
-  }
+
   async function recognize(s) {
-    if (active !== s || s.request) return;
+    if (!sessions.has(s.id) || s.request) return;
     clearTimeout(s.deadline);
     const blob = new Blob(s.chunks, { type: s.chunks[0]?.type || s.recorder.mimeType });
     if (!blob.size) return finish(s, '没有录到声音，请重试');
-    time.className = ''; time.textContent = ''; hint.textContent = '正在转文字…'; hud.className = '';
     s.request = new AbortController();
     s.deadline = setTimeout(() => finish(s, '语音识别超时，请重试'), 30000);
     try {
       const file = await voiceAudio(blob);
-      if (active !== s) return;
-      const words = await transcribeVoice(file, s.key, s.request.signal);
-      if (active !== s || !box.isConnected) return;
-      fill(s, words); finish(s);
+      if (!sessions.has(s.id)) return;
+      s.words = await transcribeVoice(file, s.key, s.request.signal);
+      flush();
     } catch (e) {
       finish(s, e instanceof TypeError ? '连不上硅基流动，请检查网络后重试' : e instanceof SyntaxError ? '语音识别返回异常，请重试' : e.message);
     }
   }
   async function record(s) {
-    if (active !== s) return;
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return finish(s, '当前浏览器无法录音，请用 Safari 打开');
+    if (!navigator.mediaDevices?.getUserMedia || (!s.live && !window.MediaRecorder))
+      return finish(s, '当前浏览器无法录音，请用 Safari 打开');
     try {
+      if (s.live) engine();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
       // 权限弹窗返回时，手指可能已经松开，不能在后台补录。
-      if (active !== s) { stream.getTracks().forEach((t) => t.stop()); return; }
+      if (active !== s) { stream.getTracks().forEach(t => t.stop()); return; }
       s.stream = stream;
+      stream.getAudioTracks()[0].onended = () => finish(s, '录音中断，请重试');
+      if (s.live) return await listen(s);
       const rec = s.recorder = new MediaRecorder(stream);
-      stream.getAudioTracks()[0].onended = rec.onerror = () => finish(s, '录音中断，请重试');
-      rec.ondataavailable = (e) => {
-        if (active !== s) return;
-        if (e.data.size) s.chunks.push(e.data);
-      };
+      rec.onerror = () => finish(s, '录音中断，请重试');
+      rec.ondataavailable = e => { if (sessions.has(s.id) && e.data.size) s.chunks.push(e.data); };
       rec.onstop = () => {
-        if (active !== s) return;
+        if (!sessions.has(s.id)) return;
         s.stopped = true;
         if (s.released) recognize(s);
-        else if (!s.full) finish(s, '录音中断，请重试');
+        else if (!s.stopping) finish(s, '录音中断，请重试');
       };
       rec.start(500); started(s);
     } catch (e) {
@@ -845,45 +911,39 @@ function setupVoice() {
     }
   }
 
-  function begin() {
+  function begin(pos) {
     cancel();
     if (DEMO) return toast('演示页不使用麦克风');
     const live = config.current() === 'live';
-    if (!live && !config.key()) return config.open();
-    const s = active = { live, draft: box.value, pos: box.selectionEnd, words: '', chunks: [] };
-    hud.hidden = false; field.classList.add('active'); update(s);
+    if (!live && (!config.key() || localStorage.getItem('voiceMode') !== 'file')) return config.open();
+    const s = active = { id: ++serial, live, draft: box.value, pos, levels: [], chunks: [] };
+    sessions.set(s.id, s);
+    if (!live) s.key = config.key();
+    hud.hidden = false; hud.className = 'waiting'; field.classList.add('active');
     s.deadline = setTimeout(() => finish(s, '麦克风未就绪，请检查权限'), 10000);
-    if (live) listen(s);
-    else { s.key = config.key(); record(s); }
+    record(s);
   }
   function slide(cancel) {
-    if (!active || active.released || active.cancel === cancel) return;
-    active.cancel = cancel; update(active);
+    if (!active || active.released) return;
+    active.cancel = cancel;
+    hud.classList.toggle('cancel', cancel);
   }
   function release() {
     const s = active;
     if (!s || s.released) return;
-    if (s.cancel) return finish(s, '已取消');
-    s.released = true; clearTimeout(s.limit); clearTimeout(s.deadline);
-    if (s.live) {
-      if (s.words) fill(s, s.words);
-      else { hud.className = ''; time.className = ''; time.textContent = ''; hint.textContent = '正在识别…'; }
-      if (s.ended) return finish(s);
-      // 即便某些浏览器漏发 end，也不让下一句卡住。
-      s.deadline = setTimeout(() => finish(s, s.inserted ? '' : retry), 2000);
-      stopSpeech(s);
-      return;
-    }
-    if (!s.start) return finish(s, '允许使用麦克风后，请再按住说话');
-    if (performance.now() - s.start < 350) return finish(s, '说话时间太短');
-    if (s.stopped) recognize(s);
-    else {
-      s.deadline = setTimeout(() => finish(s, '录音中断，请重试'), 5000);
-      stopMic(s);
-    }
+    if (s.cancel || !s.start || performance.now() - s.start < 220) return finish(s);
+    s.released = true; active = null; hide(); clearTimeout(s.deadline);
+    s.deadline = setTimeout(() => finish(s, s.live ? retry : '录音中断，请重试'), s.live ? 60000 : 5000);
+    stopRecording(s);
+    if (s.live && s.words !== undefined) flush();
+    if (!s.live && s.stopped) recognize(s);
   }
-  box.addEventListener('beforeinput', () => { if (active?.inserted) cancel(); });
-  cancelVoice = bindVoiceHold({ begin, slide, release, cancel, settings: config.open });
+
+  const gesture = bindVoiceHold({ begin, slide, release, cancel, settings: config.open, flush });
+  cancelVoice = () => {
+    gesture.abandon();
+    for (const s of sessions.values()) finish(s);
+  };
 }
 
 function setTarget(n, title) {
