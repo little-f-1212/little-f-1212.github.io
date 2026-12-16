@@ -525,8 +525,10 @@ function showChat() {
       <p id="liveNote">录音不上传，无需密钥。首次下载约 25 MB。</p>
       <div id="fileOptions" hidden>
         <p>录音分段上传，已上传的部分无法撤回。</p>
-        <p><a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">实名获取 API 密钥</a>，仅保存在本机。</p>
-        <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div id="manualVoiceKey">
+          <p><a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">实名获取 API 密钥</a>，仅保存在本机。</p>
+          <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
       </div>
       <div id="voiceError" role="alert"></div>
       <div class="actions"><button id="voiceForget">移除密钥</button><button id="voiceClose">关闭</button><button id="voiceSave">保存</button></div>
@@ -649,7 +651,9 @@ async function transcribeVoice(file, key, signal) {
   body.append('model', 'FunAudioLLM/SenseVoiceSmall');
   body.append('file', file);
   const r = await fetch(SENSE_URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body, signal, ...SENSE_OPTS });
-  if (r.status === 401 || r.status === 403) throw new Error('请轻点麦克风检查硅基流动密钥和实名认证');
+  if (r.status === 401 || r.status === 403) {
+    throw Object.assign(new Error('请轻点麦克风检查硅基流动密钥和实名认证'), { status: r.status });
+  }
   if (r.status === 429) throw new Error('语音识别请求过多，请稍后重试');
   if (!r.ok) throw new Error(`语音识别失败（${r.status}），请重试`);
   const result = await r.json();
@@ -667,9 +671,37 @@ function warmSense() {
   setTimeout(() => link.remove(), 20000);
 }
 
+// 静态站点只包含密文。以当前聊天令牌在本机解密，结果不写入浏览器存储。
+async function unlockVoiceKey(login) {
+  const packed = 'cT7r32/cnNqS1hihldiyFSmIuvylUsBAvkuQFcedRVyhb3y3Z+t/QyJxmq0M1auoz6uD0GnRwHrrbQsRueib5IS/kdWMz5Ao4FKeS0NIf/p41EhpG1XVijB3BMTqSeQ=';
+  const bytes = Uint8Array.from(atob(packed), c => c.charCodeAt(0));
+  const encoder = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', encoder.encode(login), 'HKDF', false, ['deriveKey']);
+  const aes = await crypto.subtle.deriveKey({
+    name: 'HKDF', hash: 'SHA-256', salt: bytes.subarray(0, 16),
+    info: encoder.encode('ripple/voice/siliconflow/v1')
+  }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const clear = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(16, 28) }, aes, bytes.subarray(28));
+  return new TextDecoder().decode(clear);
+}
+
 function voiceSettings(available) {
   const dialog = $('voiceSetup'), mode = $('voiceMode'), input = $('voiceKey'), error = $('voiceError');
   const keyName = 'senseVoiceKey';
+  let preset = '';
+  const keyForRecording = () => preset || localStorage.getItem(keyName);
+  function showKeyOptions() {
+    const saved = !!localStorage.getItem(keyName);
+    $('manualVoiceKey').hidden = input.disabled = !!preset;
+    $('voiceForget').hidden = !!preset || !saved;
+    input.placeholder = saved ? '已设置，粘贴新密钥可更换' : '粘贴 API 密钥';
+  }
+  const login = token;
+  if (!DEMO && login) unlockVoiceKey(login).then(value => {
+    if (login !== token || !dialog.isConnected) return;
+    preset = value;
+    showKeyOptions();
+  }).catch(() => { /* 换过聊天令牌或浏览器不支持解密时，仍可手动配置。 */ });
   // 默认硅基流动（12-16 用户：本机的不准）。换了个存的名字：原来的 voiceMode 会被本机识别自动写成 live，不再看它
   const current = () => available && localStorage.getItem('voiceEngine') === 'live' ? 'live' : 'file';
   const liveOption = mode.querySelector('option[value="live"]');
@@ -682,9 +714,7 @@ function voiceSettings(available) {
   };
   function open() {
     if (DEMO) return toast('演示页不录音，也不连接语音服务');
-    const saved = !!localStorage.getItem(keyName);
-    $('voiceForget').hidden = !saved;
-    input.placeholder = saved ? '已设置，粘贴新密钥可更换' : '粘贴 API 密钥';
+    showKeyOptions();
     input.value = ''; mode.value = current(); mode.onchange();
     if (!available) error.textContent = '当前浏览器不能本机识别，只能用硅基流动。';
     dialog.showModal();
@@ -693,8 +723,8 @@ function voiceSettings(available) {
   $('voiceClose').onclick = () => dialog.close();
   $('voiceForget').onclick = () => { localStorage.removeItem(keyName); dialog.close(); toast('已移除本机的语音密钥'); };
   $('voiceSave').onclick = () => {
-    const key = mode.value === 'file' ? input.value.trim() : '';
-    if (mode.value === 'file' && (key || !localStorage.getItem(keyName)) &&
+    const key = mode.value === 'file' && !preset ? input.value.trim() : '';
+    if (mode.value === 'file' && (key || !keyForRecording()) &&
         (!/^[!-~]{12,}$/.test(key) || key === token || /^(github_pat_|gh[pousr]_)/i.test(key))) {
       error.textContent = '请粘贴完整的 API 密钥'; return;
     }
@@ -705,7 +735,10 @@ function voiceSettings(available) {
     dialog.close(); toast('已保存');
   };
   input.onkeydown = (e) => { if (e.key === 'Enter') $('voiceSave').click(); };
-  return { open, current, key: () => localStorage.getItem(keyName) };
+  function rejected(key) {
+    if (preset && preset === key) { preset = ''; showKeyOptions(); }
+  }
+  return { open, current, key: keyForRecording, rejected };
 }
 
 // 按下即隐藏光标，先连上语音服务；长按成立才开麦克风（轻点不碰麦克风，免得听筒一开一关）。
@@ -934,6 +967,7 @@ function setupVoice() {
     transcribeVoice(file, s.key, s.request.signal).then(text => {
       part.text = text;
     }, e => {
+      if (sessions.has(s.id) && (e.status === 401 || e.status === 403)) config.rejected(s.key);
       part.error = e instanceof TypeError ? '连不上硅基流动，请检查网络后重试'
         : e instanceof SyntaxError ? '语音识别返回异常，请重试' : e.message;
     }).then(() => {
@@ -1056,6 +1090,7 @@ function setupVoice() {
   }
   function begin(pos) {
     if (DEMO) return toast('演示页不使用麦克风');
+    if (!active && config.key()) prepare();     // 首次按下时可能还在解密
     const s = active;
     if (!s) return config.open();
     s.shown = true; s.draft = box.value; s.pos = pos;
