@@ -365,15 +365,18 @@ const displayName = () => localStorage.getItem('remark') || profile.name || OWNE
 
 // ---------- GitHub ----------
 async function gh(path, opts = {}) {
+  const login = token;
   const r = await fetch(API + path, {
     ...opts,
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', ...(opts.headers || {}) },
   });
-  if (r.status === 401) { localStorage.removeItem('token'); token = ''; showLogin('令牌失效了，重新粘贴一次'); throw new Error('401'); }
+  if (r.status === 401 && login === token && !opts.signal?.aborted) {
+    localStorage.removeItem('token'); token = ''; showLogin('令牌失效了，重新粘贴一次'); throw new Error('401');
+  }
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
   return r.status === 204 ? null : opts.text ? r.text() : r.json();
 }
-const gql = (query, variables) => gh('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) })
+const gql = (query, variables, signal) => gh('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }), signal })
   .then((d) => { if (d.errors) throw new Error(d.errors[0].message); return d.data; });
 
 const EYES = 'reactions(content: EYES, first: 20) { nodes { user { login } } }';
@@ -382,27 +385,45 @@ const ISSUES = (n, m) => `query { repository(owner: "${OWNER}", name: "${REPO}")
   issues(last: ${n}, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
     id number title body createdAt author { login } ${EYES}
     comments(last: ${m}) { nodes { id body createdAt author { login } ${EYES} } } } } } }`;
-// 整份（打开页面、切回来时）一次约 51 点额度；每分钟那次只取最近的，约 2 点，合进已有的。GitHub 每小时上限 5000 点
+// 首次打开和长时间离开后对整份，其余只取最近消息。
 const TIMELINE = ISSUES(50, 100), RECENT = ISSUES(5, 20);
 
 const toMsg = (x, is) => ({ id: x.id, issue: is.number, title: is.title, body: x.body, at: x.createdAt, who: x.author?.login,
   eyes: x.reactions.nodes.map((n) => n.user && n.user.login) });
-async function loadMessages(full) {
+async function loadMessages(full, signal) {
   const out = DEMO ? demoMessages() : [];
   if (!DEMO) {
-    const d = await gql(full ? TIMELINE : RECENT);
+    const d = await gql(full ? TIMELINE : RECENT, undefined, signal);
     for (const is of d.repository.issues.nodes) {
       if (NOT_CHAT.includes(is.number)) continue;
       if (is.body && is.body.trim()) out.push(toMsg(is, is));
       for (const c of is.comments.nodes) out.push(toMsg(c, is));
     }
   }
-  if (full) return withOlder(out);
-  const byId = new Map(msgs.map((m) => [m.id, m]));          // 只取了最近的：合进已有的，不整份换
-  for (const m of out) byId.set(m.id, m);
-  const all = [...byId.values()];                            // 推来先显示的那条，GitHub 上的到了就换掉
-  return all.filter((m) => !m.pushed || !all.some((x) => !x.pushed && x.who === OWNER && sameAt(x.at, m.at)))
-    .sort((a, b) => a.at.localeCompare(b.at));
+  return out;
+}
+
+// 只在请求被采纳后合并。全量结果也要保住请求期间到达的消息和 GitHub 还没查到的推送、发送回执。
+const awaitingEcho = new Set();
+function mergeMessages(incoming, previousIds) {
+  const byId = new Map();
+  for (const m of msgs) {
+    if (!previousIds?.has(m.id) || m.pushed || awaitingEcho.has(m.id)) byId.set(m.id, m);
+  }
+  for (const m of incoming) {
+    awaitingEcho.delete(m.id);
+    byId.set(m.id, m);
+  }
+  const all = [...byId.values()];
+  const confirmed = new Set(all.filter(m => !m.pushed && m.who === OWNER).map(m => m.at.slice(0, 19)));
+  return withOlder(all.filter(m => !m.pushed || !confirmed.has(m.at.slice(0, 19))));
+}
+
+function cacheMessages() {
+  if (DEMO) return;
+  const j = JSON.stringify(msgs.slice(-300));
+  if (j === savedMsgs) return;
+  try { localStorage.setItem('msgs', j); savedMsgs = j; } catch { /* 空间不足仍能正常同步 */ }
 }
 // 平时每个话题只取最近 100 条；搜过一次以后，更早的也合进来一起显示
 function withOlder(list) {
@@ -411,11 +432,18 @@ function withOlder(list) {
 }
 
 // 我看到了它的消息：替我点 👀
+const markingRead = new Set();
 async function markRead() {
-  if (DEMO) return;
+  if (DEMO || document.hidden) return;
   for (const m of msgs.filter((m) => m.who !== ME && !m.pushed && !m.eyes.includes(ME))) {
-    await gql('mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { clientMutationId } }', { id: m.id });
-    m.eyes.push(ME);
+    if (document.hidden || !token) return;
+    if (markingRead.has(m.id)) continue;
+    markingRead.add(m.id);
+    try {
+      await gql('mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { clientMutationId } }', { id: m.id });
+      const current = msgs.find(x => x.id === m.id);
+      if (current && !current.eyes.includes(ME)) current.eyes.push(ME);
+    } finally { markingRead.delete(m.id); }
   }
 }
 
@@ -437,10 +465,13 @@ async function ping() {
 
 // 它醒着还是睡着：Issue #3 的正文，房子每次醒来和睡着时更新
 async function loadStatus() {
+  const id = ++statusRequest;
   try {
-    status = DEMO ? { state: 'asleep', since: new Date().toISOString(), next: new Date(Date.now() + 3 * 3600e3).toISOString() }
-                  : JSON.parse((await gh(`/repos/${OWNER}/${REPO}/issues/${STATUS}`)).body);
-  } catch { status = {}; }
+    const next = DEMO ? { state: 'asleep', since: new Date().toISOString(), next: new Date(Date.now() + 3 * 3600e3).toISOString() }
+                      : JSON.parse((await gh(`/repos/${OWNER}/${REPO}/issues/${STATUS}`)).body);
+    if (id !== statusRequest) return;
+    status = next;
+  } catch { /* 网络短暂中断时保留上次的状态 */ }
   drawHeader();
 }
 // 房子出的问题：房子自己写进 #3 的，加上它报不了的（服务器停了、写不进 GitHub）——该醒没醒、醒着太久
@@ -478,6 +509,9 @@ async function loadProfile() {
 
 // ---------- 界面：骨架 ----------
 function showLogin(note) {
+  syncRequest?.controller.abort();
+  syncRequest = null;
+  clearTimeout(resumeTimer); resumeTimer = 0;
   cancelVoice();
   $('app').innerHTML = `<div class="login">
     <b>第一次打开</b>
@@ -1176,7 +1210,8 @@ function msgHtml(m) {
 function draw(force) {
   const list = $('list'); if (!list) return;
   const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
-  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '') + (m.progress ?? '') + (m.poster ? 'p' : '')), ids = all.map((m) => m.lid || m.id);
+  const keys = all.map(m => [m.id, m.lid, m.eyes.join(','), m.status, m.progress, !!m.poster, m.title, m.body].join('\0'));
+  const ids = all.map(m => m.lid || m.id);
   if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = shownIds = []; return; }
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
   const els = list.querySelectorAll('.msg');
@@ -1389,22 +1424,41 @@ function videoPoster(file) {
   });
 }
 
-async function refresh(first, full = first) {
+// 切回前台、推送和定时检查可能撞在一起。新请求继承未完成的全量同步，旧结果不能再落盘。
+let syncRequest = null, lastFullSync = 0, resumeTimer = 0, statusRequest = 0;
+async function refresh(first = false, full = first) {
   if (!token && !DEMO) return showLogin();
-  loadStatus();
-  if (first) loadProfile();
+  const list = $('list');
+  if (!list) return;
+  const previous = syncRequest;
+  const controller = new AbortController();
+  const req = syncRequest = { controller, full: full || !!previous?.full, first: first || !!previous?.first };
+  previous?.controller.abort();
+  const previousIds = req.full ? new Set(msgs.map(m => m.id)) : null;
+  const deadline = setTimeout(() => controller.abort(), 20000);
+  if (first) { loadStatus(); loadProfile(); }
   try {
-    msgs = await loadMessages(full);
+    const incoming = await loadMessages(req.full, controller.signal);
+    if (syncRequest !== req || controller.signal.aborted || list !== $('list')) return;
+    msgs = mergeMessages(incoming, previousIds);
+    if (req.full) lastFullSync = Date.now();
     // 上次没确认的（比如发送中途关了页面）：GitHub 上已经有了就去掉，没有就算失败
+    const oldCount = outbox.length;
     outbox = outbox.filter((o) => (o.video && !o.uploaded) || !msgs.some((m) => m.who === ME && m.body === o.body && m.issue === o.issue && m.at >= new Date(Date.parse(o.at) - 120e3).toISOString()));
     for (const o of outbox) if (o.status === 'sending' && !o.live) o.status = 'failed';
-    saveOutbox();
-    draw(first);
-    const j = JSON.stringify(msgs.slice(-300));
-    if (!DEMO && j !== savedMsgs) { try { localStorage.setItem('msgs', j); savedMsgs = j; } catch { /* 存不下就下次打开从 GitHub 取 */ } }
+    if (oldCount) saveOutbox();
+    draw(req.first);
+    cacheMessages();
     markRead().catch(() => {});
     ping().catch(() => {});
-  } catch (e) { if (e.message !== '401') toast('加载失败：' + e.message.slice(0, 80)); }
+  } catch (e) {
+    if (syncRequest !== req || list !== $('list') || e.message === '401') return;
+    if (controller.signal.aborted) toast('消息同步超时，稍后自动重试');
+    else if (navigator.onLine !== false) toast('加载失败：' + e.message.slice(0, 80));
+  } finally {
+    clearTimeout(deadline);
+    if (syncRequest === req) syncRequest = null;
+  }
 }
 
 function saveOutbox() {
@@ -1590,7 +1644,11 @@ async function deliver(o) {
     if (DEMO) { await new Promise((r) => setTimeout(r, 600)); c = { node_id: 'd' + o.lid, created_at: new Date().toISOString() }; demo.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] }); }
     else if (!c) c = await gh(comments, { method: 'POST', body: JSON.stringify({ body: o.body }) });
     outbox = outbox.filter((x) => x !== o); saveOutbox();
-    if (!msgs.some((m) => m.id === c.node_id)) msgs.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] });
+    if (!msgs.some((m) => m.id === c.node_id)) {
+      msgs.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] });
+      awaitingEcho.add(c.node_id);
+      cacheMessages();
+    }
   } catch (e) {
     o.status = 'failed'; o.live = false; saveOutbox();
   }
@@ -1682,7 +1740,7 @@ async function pushSync() {                              // 打开页面时：�
   if (sub.endpoint !== pushSaved().ep || displayName() !== pushSaved().name) await savePush(sub);
 }
 // 推来的消息（2026-12-07）：房子推送时带着它这几条的全文（太长的不带），sw.js 存一份、开着的页面马上收到。
-// 先显示出来，GitHub 上取到真的那条就换掉（按它发的时间对）；不用等每分钟那次、也不用等切回来整份取完
+// 先显示出来，GitHub 上取到真的那条就换掉（按它发的时间对）。
 const sameAt = (a, b) => a.slice(0, 19) === b.slice(0, 19);
 function takePushed(list) {
   let got = false;
@@ -1690,19 +1748,26 @@ function takePushed(list) {
     if (msgs.some((m) => m.who === OWNER && sameAt(m.at, p.at))) continue;
     msgs.push({ id: 'push' + p.at, issue: CHAT, title: '聊天', body: p.text, at: p.at, who: OWNER, eyes: [], pushed: true }); got = true;
   }
-  if (got) { msgs.sort((a, b) => a.at.localeCompare(b.at)); draw(); }
+  if (got) { msgs.sort((a, b) => a.at.localeCompare(b.at)); draw(); cacheMessages(); }
 }
 async function pushedSoFar() {                          // 打开、切回来时：sw.js 存着的取出来，取完就删
   if (!swReady || !$('list')) return;
   const c = await caches.open('chat'), r = await c.match('pushed');
-  if (r) { takePushed(await r.json()); await c.delete('pushed'); }
+  if (r) {
+    const batch = await r.json();
+    if (!$('list') || !token) return;
+    takePushed(batch);
+    await c.delete('pushed');
+  }
 }
 if (swReady) navigator.serviceWorker.addEventListener('message', (e) => {
-  if (!e.data?.pushed || !$('list')) return;
-  takePushed(e.data.pushed); caches.open('chat').then((c) => c.delete('pushed'));
-  if (document.visibilityState === 'visible') { clearNotes(); refresh(); }   // 正看着：通知收掉，顺手把 GitHub 上的取来
+  if (!e.data?.syncChat && !Array.isArray(e.data?.pushed)) return;
+  if (!$('list') || !token) return;
+  if (e.data.pushed?.length) takePushed(e.data.pushed);
+  // 通知可能只有摘要，不能把摘要当成完整消息。即使没有正文，也要去 GitHub 取。
+  if (!document.hidden) { clearNotes(); syncSoon(); }
 });
-function clearNotes() { swReady?.then((r) => r.getNotifications()).then((ns) => ns.forEach((n) => n.close())); }
+function clearNotes() { swReady?.then(r => r.getNotifications()).then(ns => ns.forEach(n => n.close())).catch(() => {}); }
 function drawPush() {
   const el = $('push');
   if (!el || DEMO) return;
@@ -2264,10 +2329,38 @@ if (window.visualViewport) {
 }
 window.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0, 0); });
 
-// 打开着的时候每分钟刷新一次；切回来时马上刷新
-setInterval(() => { if (document.visibilityState === 'visible' && $('list')) refresh().then(refreshLiveLog); }, 60 * 1000);
-setInterval(() => ping().catch(() => {}), 60 * 1000);   // 看日志页也算来看它（ping 自己管亮没亮着、2 分钟一次）
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && $('list')) { pushedSoFar().catch(() => {}); refresh(false, true); clearNotes(); } });   // 切回来先显示推来的，再整份对一次、收掉消息提醒
+// Safari 恢复同一页可能连续发出 pageshow、focus 和 visibilitychange，只同步一次。
+function chatVisible() { return document.visibilityState === 'visible' && !!$('list') && navigator.onLine !== false; }
+function syncSoon() {
+  if (resumeTimer || !chatVisible()) return;
+  resumeTimer = setTimeout(() => {
+    resumeTimer = 0;
+    if (!chatVisible()) return;
+    refresh(false, !lastFullSync || Date.now() - lastFullSync >= 60000);
+    loadStatus();
+  }, 100);
+}
+function resumeChat() {
+  if (document.hidden || !$('list')) return;
+  pushedSoFar().catch(() => {});
+  clearNotes();
+  syncSoon();
+}
+document.addEventListener('visibilitychange', resumeChat);
+window.addEventListener('focus', resumeChat);
+window.addEventListener('online', resumeChat);
+window.addEventListener('pageshow', e => { if (e.persisted) resumeChat(); });
+
+// 没有推送的 Safari 标签页也能及时更新。沿用原来的检查，只加快前台消息，不叠加请求。
+setInterval(() => {
+  if (chatVisible() && !syncRequest && !resumeTimer) refresh(false, !lastFullSync);
+}, 10000);
+setInterval(() => {
+  if (!chatVisible()) return;
+  loadStatus();
+  refreshLiveLog().catch(() => {});
+  ping().catch(() => {});
+}, 60000);
 
 // ---------- 假数据（#demo）----------
 const demo = [];
