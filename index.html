@@ -96,6 +96,28 @@
   .sticker { width: 116px; height: 116px; image-rendering: pixelated; display: block; }
   .photo { display: block; max-width: 220px; max-height: 300px; min-width: 90px; min-height: 90px; border-radius: 14px; background: var(--tag); object-fit: cover; }
   .bubble .photo { margin: 4px 0; }
+  /* 视频（2026-12-16）：封面 + 播放键，点开全屏播放；没有封面的老视频是一块深色卡片 */
+  .vcard { position: relative; display: block; min-width: 150px; min-height: 110px; max-width: 220px; border-radius: 14px; overflow: hidden; background: #2b2825; cursor: pointer; }
+  .vcard img { display: block; max-width: 220px; max-height: 300px; min-width: 150px; min-height: 110px; object-fit: cover; }
+  .vcard .play, .hitvid .play { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; transform: translate(-50%, -50%); border-radius: 50%;
+    background: rgba(0,0,0,.42); border: 1.5px solid rgba(255,255,255,.85); }
+  .vcard .play::after, .hitvid .play::after { content: ''; position: absolute; left: 17px; top: 13px; border-style: solid; border-width: 9px 0 9px 15px;
+    border-color: transparent transparent transparent #fff; }
+  .vcard .vsize { position: absolute; right: 9px; bottom: 6px; color: #fff; font-size: 11px; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
+  .msg.hit .vcard { animation: hit 2s ease-out; }
+  .msg.sending .vcard { opacity: .65; }
+  .vplayer { touch-action: auto; flex-direction: column; }
+  .vplayer video, .vplayer > img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .vplayer > img { position: absolute; inset: 0; margin: auto; opacity: .5; }
+  .vload { position: absolute; color: #fff; font-size: 14px; }
+  .vclose { position: absolute; z-index: 1; left: 12px; top: calc(env(safe-area-inset-top) + 10px); width: 36px; height: 36px; border-radius: 50%;
+    border: none; background: rgba(255,255,255,.16); color: #fff; font-size: 18px; line-height: 36px; padding: 0; }
+  .viewer .count { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 16px); text-align: center; color: rgba(255,255,255,.75); font-size: 13px; pointer-events: none; }
+  .hits .hitpic, .hits .hitvid { position: relative; display: block; width: 72px; height: 72px; margin-top: 4px; border-radius: 8px; overflow: hidden; background: var(--tag); object-fit: cover; }
+  .hitvid { background: #2b2825 !important; }
+  .hitvid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .hitvid .play { width: 28px; height: 28px; }
+  .hitvid .play::after { left: 10px; top: 7px; border-width: 6px 0 6px 10px; }
   .meta { color: var(--muted); font-size: 11px; margin: 2px 6px 0; }
   .meta .fail { color: var(--danger); font-weight: 600; }
   .msg.sending .bubble, .msg.sending .sticker, .msg.sending .photo { opacity: .65; }
@@ -133,6 +155,7 @@
   #composer.active .box { color: transparent; -webkit-text-fill-color: transparent; pointer-events: none; }
   #composer.active #mic { opacity: 0; }
   #composer:not(.scrollable) .box { touch-action: none; }
+  html.voice-press, html.voice-press * { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }
   @media (pointer: coarse) {
     #composer:not(.scrollable) { touch-action: none; }
     #composer:not(.draft) .box:not(:focus) { pointer-events: none; }
@@ -540,8 +563,13 @@ function showChat() {
   $('list').onclick = (e) => {
     const el = e.target.closest('.msg'); if (!el || e.target.closest('a')) return;
     if (el.dataset.lid && el.classList.contains('failed')) return retry(el.dataset.lid);   // 没发出去的：点一下重发
+    const vc = e.target.closest('.vcard[data-video]');
+    if (vc) return openVideo(vc.dataset.video, vc.querySelector('img')?.src, vc.dataset.size);   // 点视频：全屏播放
     const pic = e.target.closest('img.photo, .bubble img');
-    if (pic?.src) return openViewer(pic.src);                   // 点图：看大图
+    if (pic?.src) {                                             // 点图：看大图，左右滑看上一张下一张
+      const pics = [...$('list').querySelectorAll('img.photo, .bubble img')].filter((i) => i.src);
+      return openViewer(pics.map((i) => i.src), pics.indexOf(pic));
+    }
     if (el.dataset.lid) return;
     const n = +el.dataset.issue;
     if (n) setTarget(n, el.dataset.title);                      // 点它另开话题里的消息：回复到那个话题
@@ -648,14 +676,15 @@ function voiceSettings(available) {
 // 按下即隐藏光标，同时准备麦克风（允许过才开），轻点或手指挪开就关掉。
 // 长按成立才显示声波、锁住编辑：键盘没开时不让它弹出来，键盘开着时不收起，输入栏不跳。
 function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush }) {
-  const field = $('composer'), mic = $('mic'), box = $('box');
+  const field = $('composer'), mic = $('mic'), box = $('box'), root = document.documentElement;
   let press = null, composing = false, swallow = false;
+  document.addEventListener('selectstart', (e) => { if (press) e.preventDefault(); });
   box.addEventListener('compositionstart', () => { composing = true; if (press) abandon(); });
   box.addEventListener('compositionend', () => { composing = false; queueMicrotask(flush); });
   function clear() {
     if (!press) return;
     clearTimeout(press.timer); press = null;
-    field.classList.remove('pressing');
+    field.classList.remove('pressing'); root.classList.remove('voice-press');
     box.readOnly = false;
     queueMicrotask(flush);
   }
@@ -663,11 +692,11 @@ function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush
   function down(id, x, y, icon, focusOnTap) {
     const pos = box.selectionEnd, scroll = box.scrollTop, focused = document.activeElement === box;
     press = { id, x, y, icon, focusOnTap };
-    field.classList.add('pressing');
+    field.classList.add('pressing'); root.classList.add('voice-press');   // 整页暂时不能选字，免得 iOS 把长按当成选字
     prepare();
     press.timer = setTimeout(() => {
       press.held = true; swallow = true;
-      if (!focused) { box.readOnly = true; box.blur(); }
+      if (!focused) { box.readOnly = true; box.blur(); getSelection()?.removeAllRanges(); }
       box.setSelectionRange(pos, pos);
       box.scrollTop = scroll;
       begin(pos);
@@ -702,7 +731,8 @@ function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush
     move(e.screenX, e.screenY);
     if (press) up();
   };
-  field.onpointercancel = field.onlostpointercapture = (e) => { if (press?.id === e.pointerId) abandon(); };
+  // 说着话被系统打断（手势、弹窗）：已经说了的照样转成字，不丢
+  field.onpointercancel = field.onlostpointercapture = (e) => { if (press?.id === e.pointerId) press.held ? up() : abandon(); };
   field.oncontextmenu = (e) => { if (press || swallow || e.target === mic) e.preventDefault(); };
   box.addEventListener('focus', () => { if (box.readOnly) box.blur(); });
   box.addEventListener('beforeinput', (e) => { if (box.readOnly || press?.held) e.preventDefault(); });
@@ -868,8 +898,9 @@ function setupVoice() {
   }
 
   async function listen(s) {
-    const audio = s.audio;
-    await s.module;
+    // iOS 上音频节点要在麦克风打开之后再建，先建的话可能录成静音（12-16 真机说完没出字）。
+    const audio = s.audio = new AudioContext();
+    await Promise.all([audio.resume(), audio.audioWorklet.addModule('voice/mic.js')]);
     if (active !== s) return;
     const node = s.node = new AudioWorkletNode(audio, 'voice-input', {
       numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit'
@@ -910,13 +941,7 @@ function setupVoice() {
     if (!navigator.mediaDevices?.getUserMedia || (!s.live && !window.MediaRecorder))
       return finish(s, '当前浏览器无法录音，请用 Safari 打开');
     try {
-      if (s.live) {
-        engine();
-        // 音频节点和麦克风同时准备，不再排在麦克风后面。
-        const audio = s.audio = new AudioContext();
-        s.module = Promise.all([audio.resume(), audio.audioWorklet.addModule('voice/mic.js')]);
-        s.module.catch(() => {});
-      }
+      if (s.live) engine();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
       micOK = true;
       // 权限弹窗返回时，手指可能已经松开，不能在后台补录。
@@ -1009,8 +1034,17 @@ function drawHeader() {
 }
 
 // ---------- 消息 ----------
+const VIDEO_RE = /^\[视频 · ([\d.]+ MB)\]\((\S+)\)$/;      // 发出去的视频消息：[视频 · 3.49 MB](链接)
+const noPoster = new Set();                         // 没有封面的老视频，不再去取
+function videoCard(url, size) {
+  const p = url + '.jpg';
+  const img = noPoster.has(url) ? '' : `<img class="vposter" alt="" data-src="${esc(p)}"${photoReady[p] ? ` src="${photoReady[p]}"` : ''}>`;
+  return `<div class="vcard" data-video="${esc(url)}" data-size="${esc(size)}">${img}<span class="play"></span><span class="vsize">${esc(size)}</span></div>`;
+}
 function bubble(m) {
-  if (m.video && m.status) return '<div class="bubble">视频</div>';
+  if (m.video && m.status) return `<div class="vcard">${m.poster ? `<img src="${m.poster}" alt="">` : ''}</div>`;
+  const vd = (m.body || '').trim().match(VIDEO_RE);
+  if (vd && vd[2].startsWith(IMG_URL)) return videoCard(vd[2], vd[1]);
   if (m.img && !m.uploaded) return `<img class="photo" src="${m.img}" alt="">`;
   const ph = (m.body || '').trim().match(/^!\[([^\]]*)\]\((\S+)\)$/);
   if (ph && ph[2].startsWith(IMG_URL)) return `<img class="photo" alt="${esc(ph[1])}" data-src="${esc(ph[2])}"${photoReady[ph[2]] ? ` src="${photoReady[ph[2]]}"` : ''}>`;
@@ -1032,7 +1066,7 @@ function msgHtml(m) {
 function draw(force) {
   const list = $('list'); if (!list) return;
   const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
-  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '') + (m.progress ?? '')), ids = all.map((m) => m.lid || m.id);
+  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '') + (m.progress ?? '') + (m.poster ? 'p' : '')), ids = all.map((m) => m.lid || m.id);
   if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = shownIds = []; return; }
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
   const els = list.querySelectorAll('.msg');
@@ -1055,7 +1089,7 @@ function draw(force) {
 // 聊天图片在私有仓库里：用令牌取回来，转成本页能显示的地址（同一张只取一次）
 const photoCache = {}, photoReady = {};             // photoReady：已经取回来的，重画那条时直接带上，不闪
 function loadPhotos(root) {
-  root.querySelectorAll('img.photo[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰
+  root.querySelectorAll('img[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰（图片、视频封面）
     const url = img.dataset.src;
     try {
       photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
@@ -1063,20 +1097,29 @@ function loadPhotos(root) {
         .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then((b) => URL.createObjectURL(b)));
       img.src = photoReady[url] = await photoCache[url];
       const l = $('list'); if (l && l.scrollHeight - l.scrollTop - l.clientHeight < 400) l.scrollTop = l.scrollHeight;
-    } catch { delete photoCache[url]; img.alt = '图片没加载出来'; }
+    } catch {
+      delete photoCache[url];
+      if (img.classList.contains('vposter')) { noPoster.add(url.slice(0, -4)); img.remove(); }   // 老视频没有封面：留深色卡片
+      else img.alt = '图片没加载出来';
+    }
   });
 }
 function keepBottom() { requestAnimationFrame(() => { const l = $('list'); if (l) l.scrollTop = l.scrollHeight; }); }
 
 // 看大图（2026-12-07）：像微信那样，黑底铺满屏；双指缩放、放大后拖动、双击放大/还原，点一下收起。
+// 2026-12-16：没放大时左右滑看上一张、下一张（聊天里所有图，按时间顺序），底下显示第几张。
 // 用指针事件；挂在 body 上（#app 跟着键盘移动，有 transform），收起就删掉节点
-function openViewer(src) {
+function openViewer(srcs, index = 0) {
+  if (typeof srcs === 'string') srcs = [srcs];
+  let i = Math.max(0, index);
   const v = document.createElement('div');
-  v.className = 'viewer'; v.innerHTML = `<img src="${src}" alt="">`;
+  v.className = 'viewer'; v.innerHTML = `<img src="${srcs[i]}" alt="">${srcs.length > 1 ? '<div class="count"></div>' : ''}`;
   document.body.appendChild(v);
-  const img = v.firstChild, pts = new Map();
-  let s = 1, tx = 0, ty = 0, start = null, moved = false, lastTap = 0, tapTimer = 0;
-  const apply = (anim) => { img.style.transition = anim ? 'transform .2s' : ''; img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`; };
+  const img = v.firstChild, pts = new Map(), counter = v.querySelector('.count');
+  const count = () => { if (counter) counter.textContent = `${i + 1} / ${srcs.length}`; };
+  count();
+  let s = 1, tx = 0, ty = 0, start = null, moved = false, swipe = false, busy = false, lastTap = 0, tapTimer = 0;
+  const apply = (anim) => { img.style.transition = anim ? 'transform .2s ease-out' : ''; img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`; };
   const zoomAt = (k, x, y) => {                    // 以屏幕上 (x, y) 为中心缩放到 k 倍（图的中心在屏幕中心）
     const cx = innerWidth / 2, cy = innerHeight / 2;
     tx = x - cx - (x - cx - tx) * k / s; ty = y - cy - (y - cy - ty) * k / s; s = k;
@@ -1088,28 +1131,55 @@ function openViewer(src) {
     }
     apply(true);
   };
+  const go = (d) => {                              // 当前这张滑出去，下一张从另一边滑进来
+    busy = true;
+    tx = -d * innerWidth; ty = 0; apply(true);
+    setTimeout(() => {
+      i += d; img.src = srcs[i]; count();
+      tx = d * innerWidth; apply(false);
+      void img.offsetWidth;
+      tx = 0; apply(true);
+      setTimeout(() => { busy = false; }, 200);
+    }, 200);
+  };
   const snap = () => {                             // 一根手指：位置；两根：中点和距离
     const [a, b] = [...pts.values()];
     return b ? { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } : { d: 0, x: a.x, y: a.y };
   };
   v.onpointerdown = (e) => {
+    if (busy) return;
     v.setPointerCapture(e.pointerId);
-    if (!pts.size) moved = false;
-    pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); start = { ...snap(), s, tx, ty };
+    if (!pts.size) { moved = false; swipe = false; }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); start = { ...snap(), s, tx, ty, t: performance.now() };
+    if (pts.size > 1) swipe = false;
   };
   v.onpointermove = (e) => {
     if (!pts.has(e.pointerId)) return;
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const now = snap();
-    if (pts.size > 1 || Math.hypot(now.x - start.x, now.y - start.y) > 8) moved = true;
+    const now = snap(), dx = now.x - start.x, dy = now.y - start.y;
+    if (!moved && (pts.size > 1 || Math.hypot(dx, dy) > 8)) {
+      moved = true;
+      swipe = pts.size === 1 && start.s === 1 && srcs.length > 1 && Math.abs(dx) > Math.abs(dy);
+    }
     if (!moved) return;
-    s = start.s; tx = start.tx + now.x - start.x; ty = start.ty + now.y - start.y;
+    if (swipe) {                                   // 左右滑：只横着走；前后没图了就拉不太动
+      const edge = (dx > 0 && i === 0) || (dx < 0 && i === srcs.length - 1);
+      tx = edge ? dx * .3 : dx; ty = 0; apply(false);
+      return;
+    }
+    s = start.s; tx = start.tx + dx; ty = start.ty + dy;
     if (pts.size > 1 && start.d) zoomAt(Math.min(6, Math.max(0.6, start.s * now.d / start.d)), now.x, now.y);
     apply(false);
   };
   v.onpointerup = v.onpointercancel = (e) => {
     if (!pts.delete(e.pointerId)) return;
-    if (pts.size) { start = { ...snap(), s, tx, ty }; return; }   // 抬起一根，剩下那根接着拖
+    if (pts.size) { swipe = false; start = { ...snap(), s, tx, ty, t: performance.now() }; return; }   // 抬起一根，剩下那根接着拖
+    if (swipe) {                                   // 滑过五分之一屏，或者快速一甩，就换一张
+      const d = tx < 0 ? 1 : -1, fast = performance.now() - start.t < 250 && Math.abs(tx) > 40;
+      const next = i + d;
+      if (next >= 0 && next < srcs.length && (Math.abs(tx) > innerWidth / 5 || fast)) return go(d);
+      return settle();
+    }
     if (moved) return settle();
     const at = performance.now();
     if (at - lastTap < 300) {                      // 双击：放大 2.5 倍 / 还原
@@ -1121,6 +1191,76 @@ function openViewer(src) {
     }
   };
   requestAnimationFrame(() => v.classList.add('open'));
+}
+
+// 视频（2026-12-16）：在私有仓库里，点开时用令牌整段取回来再放（最大 50 MB）。
+// 取过的留在本页内存里，最多 3 个，多了把最早的释放掉。
+const videoCache = new Map();
+const videoType = (url) => ({ mov: 'video/quicktime', webm: 'video/webm' })[url.split('.').pop().toLowerCase()] || 'video/mp4';
+async function videoSrc(url, signal, progress, sizeHint) {
+  if (videoCache.has(url)) { const v = videoCache.get(url); videoCache.delete(url); videoCache.set(url, v); return v; }
+  if (DEMO) return 'demo.mp4';
+  const r = await fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' }, signal });
+  if (!r.ok) throw new Error(r.status);
+  const total = +r.headers.get('content-length') || sizeHint || 0, reader = r.body.getReader(), parts = [];
+  for (let got = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    if (total) progress(Math.min(.99, got / total));
+  }
+  const src = URL.createObjectURL(new Blob(parts, { type: videoType(url) }));
+  videoCache.set(url, src);
+  if (videoCache.size > 3) { const [k, old] = videoCache.entries().next().value; URL.revokeObjectURL(old); videoCache.delete(k); }
+  return src;
+}
+function openVideo(url, poster, size) {
+  const v = document.createElement('div');
+  v.className = 'viewer vplayer';
+  v.innerHTML = `${poster ? `<img src="${poster}" alt="">` : ''}<div class="vload">加载中…</div><button class="vclose" aria-label="关闭">✕</button>`;
+  document.body.appendChild(v);
+  requestAnimationFrame(() => v.classList.add('open'));
+  const stop = new AbortController();
+  const close = () => {
+    stop.abort(); v.querySelector('video')?.pause();
+    v.classList.remove('open'); setTimeout(() => v.remove(), 200);
+  };
+  v.querySelector('.vclose').onclick = close;
+  v.onclick = (e) => { if (e.target === v) close(); };
+  const load = v.querySelector('.vload');
+  videoSrc(url, stop.signal, (p) => { load.textContent = `加载中 ${Math.round(p * 100)}%`; }, parseFloat(size) * 1e6)
+    .then((src) => {
+      if (stop.signal.aborted) return;
+      const video = document.createElement('video');
+      video.controls = true; video.playsInline = true; video.src = src;
+      v.querySelector(':scope > img')?.remove(); load.remove();
+      v.prepend(video);
+      video.play().catch(() => {});                // 下载完已经不算点按，iOS 可能不让带声音自动放，点一下播放键就行
+    })
+    .catch(() => { if (!stop.signal.aborted) load.textContent = '视频没加载出来，关掉再点一次试试'; });
+}
+// 视频封面：取 0.5 秒左右那一帧，长边 480 像素的 JPEG；5 秒内取不到就不要封面
+function videoPoster(file) {
+  return new Promise((ok) => {
+    const url = URL.createObjectURL(file), v = document.createElement('video');
+    let over = false;
+    const done = (r) => { if (over) return; over = true; clearTimeout(t); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url); ok(r); };
+    const t = setTimeout(() => done(null), 5000);
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.onloadeddata = () => { v.currentTime = Math.min(.5, (v.duration || 1) / 2); };
+    v.onseeked = () => {
+      try {
+        if (!v.videoWidth) return done(null);
+        const k = Math.min(1, 480 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+        c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        done(c.toDataURL('image/jpeg', .8));
+      } catch { done(null); }
+    };
+    v.onerror = () => done(null);
+    v.src = url;
+  });
 }
 
 async function refresh(first, full = first) {
@@ -1144,7 +1284,7 @@ async function refresh(first, full = first) {
 function saveOutbox() {
   if (DEMO) return;
   // 文件本身不进 localStorage。压缩还未完成或无法缓存时，视频只在当前页保留。
-  const pending = outbox.filter((o) => !o.file || o.cached).map(({ live, file, ...o }) => o);
+  const pending = outbox.filter((o) => !o.file || o.cached).map(({ live, file, posterJob, ...o }) => o);
   try { localStorage.setItem('outbox', JSON.stringify(pending)); }
   catch { localStorage.setItem('outbox', JSON.stringify(pending.filter((o) => !o.img || o.uploaded))); }
 }
@@ -1153,7 +1293,10 @@ function saveOutbox() {
 function send(body, file) {
   const o = { lid: 'l' + Date.now() + Math.random().toString(36).slice(2, 6), issue: target, title: targetTitle || '聊天',
               body, at: new Date().toISOString(), status: 'sending', live: true };
-  if (file) { o.video = true; o.file = file; }
+  if (file) {
+    o.video = true; o.file = file;
+    o.posterJob = videoPoster(file).then((p) => { if (p) { o.poster = p; saveOutbox(); draw(); } return p; });
+  }
   outbox.push(o); saveOutbox();
   setTarget(CHAT);
   draw(); keepBottom();
@@ -1267,6 +1410,15 @@ async function uploadVideo(o) {
   }
   if (!o.file && cache) o.file = await (await cache.match(key))?.blob();
   if (!o.file) return stop('视频缓存已失效，请重新选择视频');
+  // 封面放在视频旁边（同名加 .jpg），聊天里和搜索结果里显示；取不到封面就不传，显示深色卡片
+  const poster = o.poster || await o.posterJob;
+  if (poster && !o.posterUp) {
+    const p = IMG_URL + o.path + '.jpg';
+    if (!DEMO) await gh(`/repos/${IMG_REPO}/contents/${o.path}.jpg`, { method: 'PUT', body: JSON.stringify({ message: '视频封面', content: poster.split(',')[1] }) })
+      .catch((e) => { if (!e.message.startsWith('422')) throw e; });
+    photoCache[p] = Promise.resolve(photoReady[p] = poster);
+    o.posterUp = true; saveOutbox();
+  }
   if (!DEMO) {
     const url = `/repos/${IMG_REPO}/contents/${o.path}`;
     try { await gh(url, { method: 'PUT', body: await videoBody(o.file) }); }
@@ -1918,11 +2070,20 @@ function search() {
     const t = plain(m), i = t.toLowerCase().indexOf(k), from = Math.max(0, i - 14);
     const who = m.who === ME ? '我' : displayName();
     const where = m.issue !== CHAT ? ` · 《${esc(m.title)}》` : '';
-    return `<button data-id="${m.id}"><div class="when">${esc(who)} · ${dayOf(m.at)} ${utc(m.at)}${where}</div>
+    const when = `<button data-id="${m.id}"><div class="when">${esc(who)} · ${dayOf(m.at)} ${utc(m.at)}${where}</div>`;
+    const b = (m.body || '').trim(), ph = b.match(/^!\[[^\]]*\]\((\S+)\)$/), vd = b.match(VIDEO_RE);
+    if (ph && ph[1].startsWith(IMG_URL))           // 图片、视频直接显示缩略图，不写[图片]
+      return `${when}<img class="hitpic" alt="" data-src="${esc(ph[1])}"${photoReady[ph[1]] ? ` src="${photoReady[ph[1]]}"` : ''}></button>`;
+    if (vd && vd[2].startsWith(IMG_URL)) {
+      const p = vd[2] + '.jpg', img = noPoster.has(vd[2]) ? '' : `<img alt="" class="vposter" data-src="${esc(p)}"${photoReady[p] ? ` src="${photoReady[p]}"` : ''}>`;
+      return `${when}<span class="hitvid">${img}<span class="play"></span></span></button>`;
+    }
+    return `${when}
       <div class="txt">${from ? '…' : ''}${esc(t.slice(from, i))}<mark>${esc(t.slice(i, i + q.length))}</mark>${esc(t.slice(i + q.length, i + q.length + 80))}</div></button>`;
   };
   hits.innerHTML = found.slice(0, 100).map(row).join('')
     + `<div class="note">${!found.length ? '没找到' : found.length > 100 ? `共 ${found.length} 条，只列最近 100 条，多打几个字缩小范围` : `共 ${found.length} 条`}${olderLoading && !older ? ' · 正在取更早的记录…' : ''}</div>`;
+  loadPhotos(hits);
 }
 function jumpTo(id) {
   closeSearch();
