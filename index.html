@@ -517,15 +517,15 @@ function showChat() {
     </footer>
     <dialog id="voiceSetup" aria-labelledby="voiceTitle">
       <h2 id="voiceTitle">语音转文字</h2>
-      <p>按住输入框说话，松开填入文字，上滑取消。一次最多 60 秒，点发送才会发给对方。</p>
+      <p>按住说话，松手转文字，上滑取消。限 60 秒。</p>
       <select id="voiceMode" aria-label="识别方式">
-        <option value="file">硅基流动 · 识别准（默认）</option>
-        <option value="live">本机识别 · 不联网，准确度一般</option>
+        <option value="file">硅基流动（默认）</option>
+        <option value="live">本机识别</option>
       </select>
-      <p id="liveNote">首次加载约 25 MB，之后可复用缓存。语音只在本机识别，无需密钥。</p>
+      <p id="liveNote">录音不上传，无需密钥。首次下载约 25 MB。</p>
       <div id="fileOptions" hidden>
-        <p>说话时录音分段发给硅基流动的 SenseVoiceSmall。松手后按顺序填入，三个点表示还有文字在识别。上滑取消会丢弃结果，已经提交的音频无法撤回。</p>
-        <p>请在<a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">硅基流动</a>实名后新建 API 密钥。密钥只保存在本机浏览器。</p>
+        <p>录音分段上传，已上传的部分无法撤回。</p>
+        <p><a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">实名获取 API 密钥</a>，仅保存在本机。</p>
         <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
       </div>
       <div id="voiceError" role="alert"></div>
@@ -684,7 +684,7 @@ function voiceSettings(available) {
     if (DEMO) return toast('演示页不录音，也不连接语音服务');
     const saved = !!localStorage.getItem(keyName);
     $('voiceForget').hidden = !saved;
-    input.placeholder = saved ? '已设置，可粘贴新密钥更换' : '粘贴硅基流动 API 密钥';
+    input.placeholder = saved ? '已设置，粘贴新密钥可更换' : '粘贴 API 密钥';
     input.value = ''; mode.value = current(); mode.onchange();
     if (!available) error.textContent = '当前浏览器不能本机识别，只能用硅基流动。';
     dialog.showModal();
@@ -696,7 +696,7 @@ function voiceSettings(available) {
     const key = mode.value === 'file' ? input.value.trim() : '';
     if (mode.value === 'file' && (key || !localStorage.getItem(keyName)) &&
         (!/^[!-~]{12,}$/.test(key) || key === token || /^(github_pat_|gh[pousr]_)/i.test(key))) {
-      error.textContent = '请粘贴完整的硅基流动 API 密钥'; return;
+      error.textContent = '请粘贴完整的 API 密钥'; return;
     }
     try {
       if (key) localStorage.setItem(keyName, key);
