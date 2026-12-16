@@ -126,6 +126,9 @@
     touch-action: none; opacity: 0; transition: opacity .2s; }
   .viewer.open { opacity: 1; }
   .viewer img { max-width: 100%; max-height: 100%; object-fit: contain; will-change: transform; user-select: none; -webkit-user-select: none; }
+  .viewer .vtrack { position: absolute; inset: 0; will-change: transform; }
+  .viewer .vslot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .viewer .vslot[hidden] { display: none; }
   .tag { display: inline-block; background: var(--tag); color: var(--muted); font-size: 11px; padding: 1px 7px; border-radius: 6px; margin-bottom: 3px; }
   .empty { color: var(--muted); text-align: center; margin-top: 30vh; }
 
@@ -700,7 +703,7 @@ function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush
       box.setSelectionRange(pos, pos);
       box.scrollTop = scroll;
       begin(pos);
-    }, 230);
+    }, 380);                                       // 380 ms 才算长按，免得慢一点的轻点被当成说话；麦克风按下就开了，不丢开头
   }
   function move(x, y) {
     if (press.held) slide(press.y - y >= 55);
@@ -860,7 +863,7 @@ function setupVoice() {
         const suffix = s.draft.slice(pos);
         pos = box.value.endsWith(suffix) ? box.value.length - suffix.length : box.selectionEnd;
       }
-      box.setRangeText(s.words, pos, pos, keep ? 'preserve' : 'end');
+      box.setRangeText(s.words, pos, pos, 'end');   // 光标停在识别出的最后一个字后面
       syncBox();
       box.scrollTop = keep ? scroll : box.scrollHeight;
       finish(s);
@@ -1108,18 +1111,34 @@ function keepBottom() { requestAnimationFrame(() => { const l = $('list'); if (l
 
 // 看大图（2026-12-07）：像微信那样，黑底铺满屏；双指缩放、放大后拖动、双击放大/还原，点一下收起。
 // 2026-12-16：没放大时左右滑看上一张、下一张（聊天里所有图，按时间顺序），底下显示第几张。
+// 上一张、这张、下一张三格并排放在一条轨道上，手指拖轨道，旁边那张跟着进来，中间不露黑；
+// 换过去以后把滑出去的那格挪到另一头装新的邻居，正在看的那张不换图、不闪。
 // 用指针事件；挂在 body 上（#app 跟着键盘移动，有 transform），收起就删掉节点
 function openViewer(srcs, index = 0) {
   if (typeof srcs === 'string') srcs = [srcs];
-  let i = Math.max(0, index);
+  let i = Math.min(srcs.length - 1, Math.max(0, index));
   const v = document.createElement('div');
-  v.className = 'viewer'; v.innerHTML = `<img src="${srcs[i]}" alt="">${srcs.length > 1 ? '<div class="count"></div>' : ''}`;
+  v.className = 'viewer'; v.innerHTML = `<div class="vtrack"></div>${srcs.length > 1 ? '<div class="count"></div>' : ''}`;
   document.body.appendChild(v);
-  const img = v.firstChild, pts = new Map(), counter = v.querySelector('.count');
+  const track = v.firstChild, pts = new Map(), counter = v.querySelector('.count');
+  const gap = () => innerWidth + 24;               // 两张之间留 24 像素的缝
+  const slots = [0, 1, 2].map(() => {
+    const d = document.createElement('div'); d.className = 'vslot'; d.innerHTML = '<img alt="">';
+    track.appendChild(d); return d;
+  });
+  const fill = (slot, k) => {                      // 第 k 张装进这一格；没有就藏起来
+    const im = slot.firstChild;
+    im.style.transition = ''; im.style.transform = '';
+    slot.hidden = !(k >= 0 && k < srcs.length);
+    if (!slot.hidden && im.getAttribute('src') !== srcs[k]) { im.src = srcs[k]; im.decode?.().catch(() => {}); }
+  };
+  const layout = () => slots.forEach((d, k) => { d.style.transform = `translateX(${(k - 1) * gap()}px)`; });
   const count = () => { if (counter) counter.textContent = `${i + 1} / ${srcs.length}`; };
-  count();
+  fill(slots[0], i - 1); fill(slots[1], i); fill(slots[2], i + 1); layout(); count();
+  let img = slots[1].firstChild;
   let s = 1, tx = 0, ty = 0, start = null, moved = false, swipe = false, busy = false, lastTap = 0, tapTimer = 0;
   const apply = (anim) => { img.style.transition = anim ? 'transform .2s ease-out' : ''; img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`; };
+  const slide = (x, anim) => { track.style.transition = anim ? 'transform .24s cubic-bezier(.2,.7,.3,1)' : ''; track.style.transform = `translateX(${x}px)`; };
   const zoomAt = (k, x, y) => {                    // 以屏幕上 (x, y) 为中心缩放到 k 倍（图的中心在屏幕中心）
     const cx = innerWidth / 2, cy = innerHeight / 2;
     tx = x - cx - (x - cx - tx) * k / s; ty = y - cy - (y - cy - ty) * k / s; s = k;
@@ -1131,16 +1150,16 @@ function openViewer(srcs, index = 0) {
     }
     apply(true);
   };
-  const go = (d) => {                              // 当前这张滑出去，下一张从另一边滑进来
+  const go = (d) => {                              // 轨道滑到旁边那格，停稳后三格轮换、轨道归零（同一帧，看不出来）
     busy = true;
-    tx = -d * innerWidth; ty = 0; apply(true);
+    slide(-d * gap(), true);
     setTimeout(() => {
-      i += d; img.src = srcs[i]; count();
-      tx = d * innerWidth; apply(false);
-      void img.offsetWidth;
-      tx = 0; apply(true);
-      setTimeout(() => { busy = false; }, 200);
-    }, 200);
+      if (d > 0) slots.push(slots.shift()); else slots.unshift(slots.pop());
+      i += d; layout(); slide(0, false);
+      fill(d > 0 ? slots[2] : slots[0], i + d);
+      img = slots[1].firstChild; s = 1; tx = ty = 0;
+      count(); busy = false;
+    }, 250);
   };
   const snap = () => {                             // 一根手指：位置；两根：中点和距离
     const [a, b] = [...pts.values()];
@@ -1151,7 +1170,7 @@ function openViewer(srcs, index = 0) {
     v.setPointerCapture(e.pointerId);
     if (!pts.size) { moved = false; swipe = false; }
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); start = { ...snap(), s, tx, ty, t: performance.now() };
-    if (pts.size > 1) swipe = false;
+    if (pts.size > 1 && swipe) { swipe = false; slide(0, true); }
   };
   v.onpointermove = (e) => {
     if (!pts.has(e.pointerId)) return;
@@ -1162,9 +1181,9 @@ function openViewer(srcs, index = 0) {
       swipe = pts.size === 1 && start.s === 1 && srcs.length > 1 && Math.abs(dx) > Math.abs(dy);
     }
     if (!moved) return;
-    if (swipe) {                                   // 左右滑：只横着走；前后没图了就拉不太动
+    if (swipe) {                                   // 左右滑：拖整条轨道；前后没图了就拉不太动
       const edge = (dx > 0 && i === 0) || (dx < 0 && i === srcs.length - 1);
-      tx = edge ? dx * .3 : dx; ty = 0; apply(false);
+      start.dx = dx; slide(edge ? dx * .3 : dx, false);
       return;
     }
     s = start.s; tx = start.tx + dx; ty = start.ty + dy;
@@ -1175,10 +1194,10 @@ function openViewer(srcs, index = 0) {
     if (!pts.delete(e.pointerId)) return;
     if (pts.size) { swipe = false; start = { ...snap(), s, tx, ty, t: performance.now() }; return; }   // 抬起一根，剩下那根接着拖
     if (swipe) {                                   // 滑过五分之一屏，或者快速一甩，就换一张
-      const d = tx < 0 ? 1 : -1, fast = performance.now() - start.t < 250 && Math.abs(tx) > 40;
-      const next = i + d;
-      if (next >= 0 && next < srcs.length && (Math.abs(tx) > innerWidth / 5 || fast)) return go(d);
-      return settle();
+      const dx = start.dx || 0, d = dx < 0 ? 1 : -1, next = i + d;
+      const fast = performance.now() - start.t < 250 && Math.abs(dx) > 40;
+      if (next >= 0 && next < srcs.length && (Math.abs(dx) > innerWidth / 5 || fast)) return go(d);
+      return slide(0, true);
     }
     if (moved) return settle();
     const at = performance.now();
