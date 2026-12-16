@@ -239,7 +239,8 @@ const NOT_CHAT = [ONLINE, STATUS, LIKES];
 const API = 'https://api.github.com';
 const LOG = 'little-f-1212/room-log';                     // 他的私有仓库：它的日志（房子写）、消息提醒订阅（push 分支）
 const SITE = 'https://little-f-1212.github.io/';   // 本页放在小号自己的站点：它的仓库归它，不放他的东西
-const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 聊天里的图片（私有，它也看得到）
+const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 私有的聊天图片和视频
+const VIDEO_LIMIT = 50_000_000;                     // 50 MB 以内直接传原文件
 const NOTE_DIRS = ['diary', 'topics'];             // 主页"动态"里放的笔记；private/、core.md 这些不放
 const STICKERS = [['hi', '你好'], ['happy', '开心'], ['haha', '哈哈'], ['love', '爱你'], ['shy', '害羞'],
                   ['what', '疑问'], ['wow', '惊讶'], ['sad', '难过'], ['night', '晚安']];
@@ -249,7 +250,7 @@ let token = localStorage.getItem('token') || '';
 let target = CHAT, targetTitle = '';
 let msgs = DEMO ? [] : JSON.parse(localStorage.getItem('msgs') || '[]');   // 从 GitHub 读到的消息；最近 300 条存手机，打开时先画出来再去对
 let savedMsgs = '';
-let outbox = JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败），刷新也不丢
+let outbox = DEMO ? [] : JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败）
 let status = {}, profile = JSON.parse(localStorage.getItem('profile') || '{}'), likes = {};
 let shown = [], shownIds = [], shownDay = '';       // 画出来的每条消息的签名、是哪条、最后一条的日期：只换变了的、新的往后追加
 
@@ -425,8 +426,8 @@ function showChat() {
       <div class="row">
         <button class="icon-btn" id="stk" aria-label="表情"><img src="stickers/happy.png" alt=""></button>
         <textarea class="box" id="box" rows="1" placeholder="说点什么" enterkeyhint="send"></textarea>
-        <button class="icon-btn pic" id="pic" aria-label="发图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg></button>
-        <input type="file" id="file" accept="image/*" hidden>
+        <button class="icon-btn pic" id="pic" aria-label="发图片或视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg></button>
+        <input type="file" id="file" accept="image/*,video/*" hidden>
         <button class="send" id="send" hidden aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
       <div class="stickers" id="panel">${STICKERS.map(([n, l]) => `<button data-n="${n}" data-l="${l}"><img src="stickers/${n}.png" alt="">${l}</button>`).join('')}</div>
@@ -448,7 +449,14 @@ function showChat() {
   $('send').onclick = () => { submit(); focusBox(); };
   $('send').onpointerdown = (e) => e.preventDefault();        // 点发送不让输入框失焦，键盘不收起
   $('pic').onclick = () => $('file').click();
-  $('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) sendImage(f); };
+  $('file').onchange = () => {
+    const f = $('file').files[0]; $('file').value = '';
+    if (!f) return;
+    if (!f.size) return toast('文件是空的，请重新选择');
+    const unknown = !f.type || f.type === 'application/octet-stream';
+    if (f.type.startsWith('video/') || (unknown && videoExt(f))) send('视频', f);
+    else sendImage(f);
+  };
   // 表情键、发图键：按下时不抢输入框的焦点，否则键盘先往下收、按钮跟着挪走，这一下就点空了
   $('stk').onpointerdown = (e) => e.preventDefault();
   $('pic').onpointerdown = (e) => e.preventDefault();
@@ -514,6 +522,7 @@ function drawHeader() {
 
 // ---------- 消息 ----------
 function bubble(m) {
+  if (m.video && m.status) return '<div class="bubble">视频</div>';
   if (m.img && !m.uploaded) return `<img class="photo" src="${m.img}" alt="">`;
   const ph = (m.body || '').trim().match(/^!\[([^\]]*)\]\((\S+)\)$/);
   if (ph && ph[2].startsWith(IMG_URL)) return `<img class="photo" alt="${esc(ph[1])}" data-src="${esc(ph[2])}"${photoReady[ph[2]] ? ` src="${photoReady[ph[2]]}"` : ''}>`;
@@ -524,7 +533,7 @@ function bubble(m) {
 function msgHtml(m) {
   const mine = m.who === ME;
   let meta = utc(m.at) + (mine && m.eyes.includes(OWNER) ? ' · 👀' : '');
-  if (m.status === 'sending') meta = '发送中…';
+  if (m.status === 'sending') meta = m.progress == null ? '发送中…' : `压缩中 ${m.progress}% · 请保持页面打开`;
   if (m.status === 'failed') meta = '<span class="fail">! 没发出去，点一下重发</span>';
   const tag = m.issue !== CHAT ? `<span class="tag">《${esc(m.title)}》</span>` : '';
   const attrs = m.lid ? `data-lid="${m.lid}"` : `data-id="${m.id}" data-issue="${m.issue}" data-title="${esc(m.title)}"`;
@@ -535,7 +544,7 @@ function msgHtml(m) {
 function draw(force) {
   const list = $('list'); if (!list) return;
   const all = [...msgs, ...outbox.map((o) => ({ ...o, who: ME, eyes: [] }))];
-  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '')), ids = all.map((m) => m.lid || m.id);
+  const keys = all.map((m) => m.id + (m.lid || '') + m.eyes.length + (m.status || '') + (m.progress ?? '')), ids = all.map((m) => m.lid || m.id);
   if (!all.length) { list.innerHTML = '<div class="empty">还没有消息</div>'; shown = shownIds = []; return; }
   const near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
   const els = list.querySelectorAll('.msg');
@@ -633,7 +642,7 @@ async function refresh(first, full = first) {
   try {
     msgs = await loadMessages(full);
     // 上次没确认的（比如发送中途关了页面）：GitHub 上已经有了就去掉，没有就算失败
-    outbox = outbox.filter((o) => !msgs.some((m) => m.who === ME && m.body === o.body && m.issue === o.issue && m.at >= new Date(Date.parse(o.at) - 120e3).toISOString()));
+    outbox = outbox.filter((o) => (o.video && !o.uploaded) || !msgs.some((m) => m.who === ME && m.body === o.body && m.issue === o.issue && m.at >= new Date(Date.parse(o.at) - 120e3).toISOString()));
     for (const o of outbox) if (o.status === 'sending' && !o.live) o.status = 'failed';
     saveOutbox();
     draw(first);
@@ -645,14 +654,18 @@ async function refresh(first, full = first) {
 }
 
 function saveOutbox() {
-  try { localStorage.setItem('outbox', JSON.stringify(outbox.map(({ live, ...o }) => o))); }
-  catch { localStorage.setItem('outbox', JSON.stringify(outbox.filter((o) => !o.img || o.uploaded).map(({ live, ...o }) => o))); }  // 手机存储满了：没传上的图只留在这一页
+  if (DEMO) return;
+  // 文件本身不进 localStorage。压缩还未完成或无法缓存时，视频只在当前页保留。
+  const pending = outbox.filter((o) => !o.file || o.cached).map(({ live, file, ...o }) => o);
+  try { localStorage.setItem('outbox', JSON.stringify(pending)); }
+  catch { localStorage.setItem('outbox', JSON.stringify(pending.filter((o) => !o.img || o.uploaded))); }
 }
 
 // 发送：先显示在聊天里，后台发出去；失败标红，点一下重发，字不会丢
-function send(body) {
+function send(body, file) {
   const o = { lid: 'l' + Date.now() + Math.random().toString(36).slice(2, 6), issue: target, title: targetTitle || '聊天',
               body, at: new Date().toISOString(), status: 'sending', live: true };
+  if (file) { o.video = true; o.file = file; }
   outbox.push(o); saveOutbox();
   setTarget(CHAT);
   draw(); keepBottom();
@@ -682,6 +695,108 @@ function shrink(file) {                            // 长边缩到 1600 像素�
     im.src = url;
   });
 }
+function videoExt(file) {
+  return file.name.match(/\.(mp4|mov|m4v|webm|mkv|avi|wmv|3gp|3g2|mpg|mpeg|mts|m2ts|ogv|flv)$/i)?.[1].toLowerCase()
+    || ({ 'video/quicktime': 'mov', 'video/mp4': 'mp4', 'video/webm': 'webm' })[file.type];
+}
+
+// 只在大视频上加载同站的 Mediabunny（MPL-2.0，原始源码 https://www.npmjs.com/package/mediabunny/v/1.66.8 ）
+async function shrinkVideo(file, progress) {
+  const mb = await import('./mediabunny-1.66.8.min.js');
+  const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(file) });
+  try {
+    const video = await input.getPrimaryVideoTrack(), audio = await input.getPrimaryAudioTrack();
+    if (!video) throw new Error('没有视频轨道');
+    const duration = await input.computeDuration();
+    if (!Number.isFinite(duration) || duration <= 0) throw new Error('时长无效');
+    // 按时长给音画分配码率，预留容器和码率波动空间。手机常见的 AAC 音轨直接保留。
+    const budget = Math.floor(VIDEO_LIMIT * 8 * .86 / duration);
+    const audioRate = audio && (await audio.getBitrate() || 192000);
+    const copyAudio = audio && await audio.getCodec() === 'aac' && audioRate <= Math.min(256000, budget / 3);
+    const sound = !audio ? 0 : copyAudio ? audioRate : Math.min(128000, Math.floor(budget / 4));
+    const bitrate = Math.min(8_000_000, Math.floor(budget - sound));
+    if (bitrate < 120000) return null;
+    const w = await video.getDisplayWidth(), h = await video.getDisplayHeight();
+    const edge = bitrate >= 4000000 ? 1920 : bitrate >= 1500000 ? 1280 : bitrate >= 500000 ? 854 : 480;
+    const scale = Math.min(1, edge / Math.max(w, h));
+    const even = (n) => Math.max(2, Math.round(n * scale / 2) * 2);
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.BufferTarget() });
+    const job = await mb.Conversion.init({
+      input, output, tracks: 'primary', tags: {},
+      video: { codec: 'avc', width: even(w), height: even(h), fit: 'contain', quality: new mb.Quality({ bitrate }) },
+      audio: !audio || copyAudio ? {} : { codec: 'aac', quality: new mb.Quality({ bitrate: sound }) },
+    });
+    if (!job.isValid || job.discardedTracks.length) throw new Error('无法保留音画');
+    job.onProgress = (p) => progress(Math.min(99, Math.floor(p * 100)));
+    await job.execute();
+    const data = output.target.buffer;
+    if (!data?.byteLength || data.byteLength > VIDEO_LIMIT) return null;
+    return new File([data], 'video.mp4', { type: 'video/mp4' });
+  } finally { input.dispose(); }
+}
+
+// GitHub 需要 Base64。每段是 3 字节的整数倍，避免中途补位和整份 JSON 的额外拷贝。
+async function videoBody(file) {
+  const chunks = ['{"message":"视频","content":"'], step = 3 * 1024 * 1024;
+  for (let i = 0; i < file.size; i += step) {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file.slice(i, i + step));
+    });
+    chunks.push(new Blob([data]));
+  }
+  return new Blob([...chunks, '"}'], { type: 'application/json' });
+}
+
+async function uploadVideo(o) {
+  const stop = (note) => {
+    outbox = outbox.filter((x) => x !== o); saveOutbox(); draw(); toast(note);
+    return false;
+  };
+  if (o.file?.size > VIDEO_LIMIT) {
+    o.progress = 0; draw();
+    try {
+      o.file = await shrinkVideo(o.file, (p) => {
+        if (p !== o.progress) { o.progress = p; draw(); }
+      });
+    } catch { return stop('这台设备压缩失败，请换用 50 MB 以内的视频'); }
+    if (!o.file) return stop('视频太长，压缩后仍会超过 50 MB，请剪短后再发');
+    o.progress = null; draw();
+  }
+  // 上传中刷新页面时，从临时缓存找回文件。上传成功后只留 GitHub 链接。
+  const key = '/pending-video/' + o.lid;
+  let cache;
+  if (!DEMO && window.caches) cache = await caches.open('pending-video').catch(() => null);
+  if (!o.path) {
+    const ext = videoExt(o.file) || 'video';
+    o.path = `${o.at.slice(0, 7).replace('-', '/')}/${crypto.randomUUID()}.${ext}`;
+    if (cache) {
+      try { await cache.put(key, new Response(o.file)); o.cached = true; saveOutbox(); }
+      catch { /* 空间不足时仅在本页重试 */ }
+    }
+  }
+  if (!o.file && cache) o.file = await (await cache.match(key))?.blob();
+  if (!o.file) return stop('视频缓存已失效，请重新选择视频');
+  if (!DEMO) {
+    const url = `/repos/${IMG_REPO}/contents/${o.path}`;
+    try { await gh(url, { method: 'PUT', body: await videoBody(o.file) }); }
+    catch (e) {
+      // 断线前可能已经上传成功。重试遇到同名文件，核对 Git 对象哈希再发链接。
+      if (!e.message.startsWith('422')) throw e;
+      const existing = await gh(url, { headers: { Accept: 'application/vnd.github.object+json' } });
+      const blob = new Blob([`blob ${o.file.size}\0`, o.file]);
+      const sha = new Uint8Array(await crypto.subtle.digest('SHA-1', await blob.arrayBuffer()));
+      if (existing.sha !== Array.from(sha, (x) => x.toString(16).padStart(2, '0')).join('')) throw e;
+    }
+  }
+  o.body = `[视频 · ${(o.file.size / 1e6).toFixed(2)} MB](${IMG_URL}${o.path})`;
+  o.uploaded = true; o.file = null; saveOutbox();
+  if (o.cached && cache) cache.delete(key).catch(() => {});
+  return true;
+}
+
 function retry(lid) {
   const o = outbox.find((x) => x.lid === lid);
   if (!o || o.status !== 'failed') return;
@@ -690,6 +805,14 @@ function retry(lid) {
 async function deliver(o) {
   try {
     let c;
+    const comments = `/repos/${OWNER}/${REPO}/issues/${o.issue}/comments`;
+    if (o.video && o.uploaded && !DEMO) {
+      // 重发前确认上次的消息是否已送达，视频链接里的随机文件名唯一。
+      const since = new Date(Date.parse(o.at) - 120e3).toISOString();
+      const recent = await gh(`${comments}?since=${since}&per_page=100`, { cache: 'no-store' });
+      c = recent.find((m) => m.user?.login === ME && m.body === o.body);
+    }
+    if (o.video && !o.uploaded && !(await uploadVideo(o))) return;
     if (o.img && !o.uploaded) {                    // 先把图传到图片仓库，再发一条带图的消息
       const d = new Date(o.at), path = `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${o.lid.slice(-4)}.jpg`;
       if (DEMO) await new Promise((r) => setTimeout(r, 400));
@@ -699,9 +822,9 @@ async function deliver(o) {
       o.body = `![图片](${IMG_URL}${path})`; o.uploaded = true; saveOutbox();
     }
     if (DEMO) { await new Promise((r) => setTimeout(r, 600)); c = { node_id: 'd' + o.lid, created_at: new Date().toISOString() }; demo.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] }); }
-    else c = await gh(`/repos/${OWNER}/${REPO}/issues/${o.issue}/comments`, { method: 'POST', body: JSON.stringify({ body: o.body }) });
+    else if (!c) c = await gh(comments, { method: 'POST', body: JSON.stringify({ body: o.body }) });
     outbox = outbox.filter((x) => x !== o); saveOutbox();
-    msgs.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] });
+    if (!msgs.some((m) => m.id === c.node_id)) msgs.push({ id: c.node_id, issue: o.issue, title: o.title, body: o.body, at: c.created_at, who: ME, eyes: [] });
   } catch (e) {
     o.status = 'failed'; o.live = false; saveOutbox();
   }
