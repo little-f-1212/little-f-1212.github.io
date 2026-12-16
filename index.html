@@ -117,13 +117,43 @@
   .icon-btn { width: 36px; height: 36px; border: none; background: none; padding: 0; flex-shrink: 0; display: grid; place-items: center; }
   .icon-btn img { width: 30px; height: 30px; image-rendering: pixelated; }
   .box {
-    flex: 1; resize: none; min-height: 36px; max-height: 30vh; padding: 6px 14px; border-radius: 18px; display: block;
+    flex: 1; min-width: 0; resize: none; min-height: 36px; max-height: 30vh; padding: 6px 14px; border-radius: 18px; display: block;
     background: var(--field); border: 1px solid var(--line); outline: none; font: inherit; line-height: 22px; color: var(--text);
   }
   .box::placeholder { color: var(--muted); }
   .send { width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--accent); color: #fff; flex-shrink: 0; display: grid; place-items: center; padding: 0; transition: opacity .15s; }
   .send[hidden], .icon-btn[hidden] { display: none; }
   .pic svg { width: 26px; height: 26px; color: var(--muted); }
+  #mic { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+    border-radius: 50%; color: var(--muted); cursor: pointer; }
+  #mic svg { width: 25px; height: 25px; pointer-events: none; }
+  #mic.active { background: var(--accent); color: white; }
+  #voiceHud { position: absolute; left: 50%; top: 45%; transform: translate(-50%,-50%); z-index: 6;
+    pointer-events: none; padding: 16px 22px; text-align: center; border-radius: 20px; color: white;
+    background: rgba(36,30,27,.97); font-size: 14px; white-space: nowrap; }
+  #voiceHud.cancel { background: #ae4238; }
+  #voiceTime { display: block; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 19px; }
+  .waves { display: flex; height: 32px; align-items: center; justify-content: center; gap: 4px; margin: 1px 0 8px; }
+  .waves i { width: 4px; height: 80%; background: currentColor; border-radius: 3px; animation: wave .6s ease-in-out infinite alternate; }
+  .waves i:nth-child(2n) { animation-delay: -.4s; height: 58%; }
+  .waves i:nth-child(3n) { animation-delay: -.2s; }
+  .waves i:first-child, .waves i:last-child { height: 38%; }
+  @keyframes wave { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
+  @media (prefers-reduced-motion: reduce) { .waves i { animation: none; } }
+  #voiceHud:not(.recording) .waves { display: none; }
+  #voiceSetup { width: min(350px, 92vw); padding: 20px; border-radius: 20px; color: var(--text);
+    border: 1px solid var(--line); background: var(--bg); max-height: 85dvh; overflow: auto; }
+  #voiceSetup::backdrop { background: rgba(0,0,0,.35); }
+  #voiceSetup h2 { margin: 0; font-size: 18px; }
+  #voiceSetup p { font-size: 14px; margin: 10px 0; }
+  #voiceSetup a { color: var(--accent); }
+  #voiceSetup input { border: 1px solid var(--line); padding: 10px; width: 100%; border-radius: 10px; color: inherit;
+    font: inherit; background: var(--field); }
+  #voiceSetup .actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 14px; }
+  #voiceSetup button { border: 0; padding: 8px 4px; background: none; }
+  #voiceSetup #voiceSave { padding: 8px 18px; border-radius: 18px; color: white; background: var(--accent); }
+  #voiceSetup #voiceForget { margin-right: auto; color: var(--danger); font-size: 14px; }
+  #voiceError { color: var(--danger); font-size: 13px; }
   .send svg { width: 18px; height: 18px; }
   .stickers { display: none; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 10px 2px 2px; align-content: start; overflow-y: auto; }
   .stickers.open { display: grid; }
@@ -402,6 +432,7 @@ async function loadProfile() {
 
 // ---------- 界面：骨架 ----------
 function showLogin(note) {
+  cancelVoice();
   $('app').innerHTML = `<div class="login">
     <b>第一次打开</b>
     <p>${note || '粘贴你小号（little-f-1212）的 GitHub 令牌。它只存在这台手机里，不会上传到任何地方。'}</p>
@@ -415,6 +446,7 @@ function showLogin(note) {
 }
 
 function showChat() {
+  cancelVoice();
   $('app').innerHTML = `
     <header><button class="who" id="who"><img class="ava" id="ava" src="${avatarSrc()}" alt="">
       <div><div class="name" id="name"></div><div class="state" id="state">…</div></div></button>
@@ -426,15 +458,29 @@ function showChat() {
       <div class="row">
         <button class="icon-btn" id="stk" aria-label="表情"><img src="stickers/happy.png" alt=""></button>
         <textarea class="box" id="box" rows="1" placeholder="说点什么" enterkeyhint="send"></textarea>
+        <button class="icon-btn" id="mic" aria-label="按住说话，轻点设置语音输入" title="按住说话，轻点设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 10.5v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg></button>
         <button class="icon-btn pic" id="pic" aria-label="发图片或视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/></svg></button>
         <input type="file" id="file" accept="image/*,video/*" hidden>
         <button class="send" id="send" hidden aria-label="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
       <div class="stickers" id="panel">${STICKERS.map(([n, l]) => `<button data-n="${n}" data-l="${l}"><img src="stickers/${n}.png" alt="">${l}</button>`).join('')}</div>
     </footer>
+    <div id="voiceHud" role="status" hidden>
+      <div class="waves" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <span id="voiceTime" aria-hidden="true"></span><span id="voiceHint"></span>
+    </div>
+    <dialog id="voiceSetup" aria-labelledby="voiceTitle">
+      <h2 id="voiceTitle">语音转文字</h2>
+      <p>按住说话，最多 60 秒，上滑取消。松开后录音会发给硅基流动的 SenseVoiceSmall 转写。文字填入输入框，点发送才会发给对方。</p>
+      <p>在<a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">硅基流动</a>实名后新建 API 密钥。密钥只保存在本机浏览器中，轻点麦克风可以更换。</p>
+      <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div id="voiceError" role="alert"></div>
+      <div class="actions"><button id="voiceForget">移除密钥</button><button id="voiceClose">关闭</button><button id="voiceSave">保存</button></div>
+    </dialog>
     <section id="profile"></section>
     <section id="log"></section>`;
   const box = $('box');
+  setupVoice();
   box.oninput = syncBox;
   box.onfocus = () => { if ($('panel').classList.contains('open')) closing = true; follow(); };   // 表情栏等键盘盖住了再收
   box.onblur = () => follow();
@@ -502,7 +548,192 @@ function setText(t) { const box = $('box'); box.value = t; syncBox(); box.setSel
 function focusBox() { const box = $('box'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
 function submit() { const t = text(); if (t) { setText(''); send(t); } }
 
+// ---------- 语音输入（录音只留在内存里，松手后发给硅基流动，结果只写草稿）----------
+let cancelVoice = () => {};
+window.addEventListener('pagehide', () => cancelVoice());
+window.addEventListener('blur', () => cancelVoice());
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelVoice(); });
+
+// 手机常见 MP4 和电脑常见 WebM 都优先转成单声道 16 kHz WAV。
+async function voiceAudio(blob) {
+  let audio;
+  try { audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer()); }
+  catch {
+    const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+    return new File([blob], 'voice.' + ext, { type: blob.type });
+  }
+  const samples = audio.getChannelData(0);
+  const buf = new ArrayBuffer(44 + samples.length * 2), view = new DataView(buf);
+  const tag = (off, text) => { for (let i = 0; i < text.length; i++) view.setUint8(off + i, text.charCodeAt(i)); };
+  tag(0, 'RIFF'); view.setUint32(4, buf.byteLength - 8, true); tag(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, audio.sampleRate, true); view.setUint32(28, audio.sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  tag(36, 'data'); view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return new File([buf], 'voice.wav', { type: 'audio/wav' });
+}
+
+async function transcribeVoice(file, key, signal) {
+  const body = new FormData();
+  body.append('model', 'FunAudioLLM/SenseVoiceSmall');
+  body.append('file', file);
+  const r = await fetch('https://api.siliconflow.cn/v1/audio/transcriptions', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}` }, body, signal,
+    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+  });
+  if (r.status === 401 || r.status === 403) throw new Error('请轻点麦克风检查硅基流动密钥和实名认证');
+  if (r.status === 429) throw new Error('语音识别请求过多，请稍后重试');
+  if (!r.ok) throw new Error(`语音识别失败（${r.status}），请重试`);
+  const result = await r.json();
+  const words = typeof result.text === 'string' ? result.text.replace(/<\|[^|<>]*\|>/g, '').trim() : '';
+  if (!words) throw new Error('没有听清，请再说一次');
+  return words;
+}
+
+function setupVoice() {
+  const mic = $('mic'), box = $('box'), hud = $('voiceHud'), hint = $('voiceHint'), time = $('voiceTime');
+  const dialog = $('voiceSetup'), input = $('voiceKey'), keyName = 'senseVoiceKey';
+  let active = null;
+  function settings() {
+    if (DEMO) return toast('演示页不录音，也不连接语音服务');
+    const saved = !!localStorage.getItem(keyName);
+    $('voiceForget').hidden = !saved;
+    input.placeholder = saved ? '已设置，可粘贴新密钥更换' : '粘贴硅基流动 API 密钥';
+    input.value = ''; $('voiceError').textContent = '';
+    dialog.showModal();
+  }
+  dialog.onclose = () => { input.value = ''; };
+  $('voiceClose').onclick = () => dialog.close();
+  $('voiceForget').onclick = () => { localStorage.removeItem(keyName); dialog.close(); toast('已移除本机的语音密钥'); };
+  $('voiceSave').onclick = () => {
+    const key = input.value.trim();
+    if (!/^[!-~]{12,}$/.test(key) || key === token || /^(github_pat_|gh[pousr]_)/i.test(key)) {
+      $('voiceError').textContent = '请粘贴完整的硅基流动 API 密钥'; return;
+    }
+    try { localStorage.setItem(keyName, key); }
+    catch { $('voiceError').textContent = '本机无法保存密钥，请检查浏览器存储'; return; }
+    dialog.close(); toast('已保存，按住麦克风说话');
+  };
+  input.onkeydown = (e) => { if (e.key === 'Enter') $('voiceSave').click(); };
+
+  function stopMic(s) {
+    clearTimeout(s.limit);
+    if (s.recorder?.state === 'recording') s.recorder.stop();
+    s.stream?.getTracks().forEach((t) => t.stop());
+  }
+  function finish(s, note) {
+    if (active !== s) return;
+    active = null;
+    clearTimeout(s.hold); clearTimeout(s.deadline);
+    s.request?.abort(); stopMic(s);
+    mic.classList.remove('active'); hud.hidden = true; hud.className = '';
+    if (note) toast(note);
+  }
+  cancelVoice = () => { if (active) finish(active); };
+  function update(s) {
+    hud.classList.toggle('cancel', s.cancel);
+    hud.classList.toggle('recording', !!s.start && !s.full);
+    hint.textContent = s.cancel ? '松开取消' : s.full ? '已录满 60 秒，松开转文字' : s.start ? '松开转文字 · 上滑取消' : '正在开启麦克风…';
+  }
+  async function recognize(s) {
+    if (active !== s || s.request) return;
+    clearTimeout(s.deadline);
+    const blob = new Blob(s.chunks, { type: s.chunks[0]?.type || s.recorder.mimeType });
+    if (!blob.size) return finish(s, '没有录到声音，请重试');
+    time.textContent = ''; hint.textContent = '正在转文字…'; hud.className = '';
+    s.request = new AbortController();
+    s.deadline = setTimeout(() => finish(s, '语音识别超时，请重试'), 30000);
+    try {
+      const file = await voiceAudio(blob);
+      if (active !== s) return;
+      const words = await transcribeVoice(file, s.key, s.request.signal);
+      if (active !== s || !box.isConnected) return;
+      // 等待时若继续打字，在新草稿末尾追加，绝不替换已输入的文字。
+      const pos = box.value === s.draft ? s.pos : box.value.length;
+      box.setRangeText(words, pos, pos, 'end'); syncBox();
+      box.scrollTop = box.scrollHeight;
+      finish(s);
+    } catch (e) {
+      finish(s, e instanceof TypeError ? '连不上硅基流动，请检查网络后重试' : e instanceof SyntaxError ? '语音识别返回异常，请重试' : e.message);
+    }
+  }
+  async function record(s) {
+    if (active !== s) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return finish(s, '当前浏览器无法录音，请用 Safari 打开');
+    hud.hidden = false; time.textContent = ''; mic.classList.add('active'); update(s);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+      // 权限弹窗返回时，手指可能已经松开，不能在后台补录。
+      if (active !== s) { stream.getTracks().forEach((t) => t.stop()); return; }
+      s.stream = stream;
+      const rec = s.recorder = new MediaRecorder(stream);
+      stream.getAudioTracks()[0].onended = rec.onerror = () => finish(s, '录音中断，请重试');
+      rec.ondataavailable = (e) => {
+        if (active !== s) return;
+        if (e.data.size) s.chunks.push(e.data);
+        if (!s.full) time.textContent = `0:${pad(Math.min(59, Math.floor((performance.now() - s.start) / 1000)))}`;
+      };
+      rec.onstop = () => {
+        if (active !== s) return;
+        s.stopped = true;
+        if (s.released) recognize(s);
+        else if (!s.full) finish(s, '录音中断，请重试');
+      };
+      rec.start(500); s.start = performance.now(); time.textContent = '0:00'; update(s);
+      s.limit = setTimeout(() => {
+        if (active !== s) return;
+        s.full = true; stopMic(s); time.textContent = '1:00'; update(s);
+      }, 60000);
+    } catch (e) {
+      finish(s, e.name === 'NotAllowedError' ? '请允许网页访问麦克风后重试' : '无法开启麦克风，请检查设备和权限');
+    }
+  }
+  function press(pointer, y) {
+    const s = active = { pointer, y, key: DEMO ? '' : localStorage.getItem(keyName),
+      draft: box.value, pos: box.selectionEnd, chunks: [] };
+    if (s.key) s.hold = setTimeout(() => record(s), 180);
+  }
+  function move(s, y) {
+    const cancel = s.y - y >= 55;
+    if (cancel !== !!s.cancel) { s.cancel = cancel; update(s); }
+  }
+  function release(s) {
+    s.pointer = null;
+    if (s.cancel) return finish(s, '已取消');
+    if (!s.key || hud.hidden) { finish(s); settings(); return; }
+    if (!s.start) return finish(s, '允许使用麦克风后，请再按住说话');
+    if (performance.now() - s.start < 350) return finish(s, '说话时间太短');
+    s.released = true;
+    if (s.stopped) recognize(s);
+    else {
+      s.deadline = setTimeout(() => finish(s, '录音中断，请重试'), 5000);
+      stopMic(s);
+    }
+  }
+  mic.oncontextmenu = (e) => e.preventDefault();
+  mic.onpointerdown = (e) => {
+    e.preventDefault();
+    if (active || !e.isPrimary || e.button !== 0) return;
+    mic.setPointerCapture(e.pointerId); press(e.pointerId, e.screenY);
+  };
+  mic.onpointermove = (e) => { if (active?.pointer === e.pointerId) move(active, e.screenY); };
+  mic.onpointerup = (e) => {
+    if (active?.pointer !== e.pointerId) return;
+    move(active, e.screenY); release(active);
+  };
+  mic.onpointercancel = mic.onlostpointercapture = (e) => { if (active?.pointer === e.pointerId) cancelVoice(); };
+  mic.onkeydown = (e) => {
+    if (e.key === 'Escape') cancelVoice();
+    if (e.key === ' ') { e.preventDefault(); if (!active && !e.repeat) press('space', 0); }
+  };
+  mic.onkeyup = (e) => { if (e.key === ' ' && active?.pointer === 'space') { e.preventDefault(); release(active); } };
+  mic.onblur = () => { if (active?.pointer === 'space') cancelVoice(); };
+  mic.onclick = (e) => { if (!e.detail && !e.pointerType && !active && !dialog.open) settings(); };
+}
+
 function setTarget(n, title) {
+  if (n !== target) cancelVoice();
   target = n; targetTitle = title || '';
   const t = $('target');
   if (n === CHAT) { t.style.display = 'none'; return; }
@@ -833,6 +1064,7 @@ async function deliver(o) {
 
 // ---------- 它的主页 ----------
 function openProfile() {
+  cancelVoice();
   const p = $('profile');
   p.innerHTML = `<header><button class="back" id="back">‹ 聊天</button></header>
     <div class="pscroll" id="pscroll"><div class="card" id="card"></div>
@@ -1408,6 +1640,7 @@ function loadOlder() {
   return olderLoading;
 }
 function openSearch() {
+  cancelVoice();
   const p = $('panel'); if (p.classList.contains('open')) { p.classList.remove('open'); closing = false; fit(true); }
   $('search').classList.add('open');
   $('q').focus();                                  // 要在点按的这一下里聚焦，iOS 才会弹键盘
