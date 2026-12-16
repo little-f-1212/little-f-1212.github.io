@@ -1798,7 +1798,12 @@ async function loadNotes() {
   if (!fresh) drawPosts();                          // 先把内存里的画出来，再去看有没有新的
   try {
     if (fresh) feed = { streams: Object.fromEntries(NOTE_DIRS.map((d) => [d, { shas: [], page: 0, done: false }])), commits: {}, posts: [], shown: FEED_PAGE };
-    const [l, added] = await Promise.all([fetchLikes(), fresh ? null : newCommits()]);
+    const [l, added, corrections] = await Promise.all([
+      fetchLikes(), fresh ? null : newCommits(),
+      DEMO ? null : feed.corrections || ghText(`/repos/${LOG}/contents/笔记校订.json`).then(JSON.parse).catch(() => null)
+    ]);
+    if (corrections && !feed.corrections && !fresh) $('posts')?.replaceChildren();
+    feed.corrections = corrections;
     likes = l;
     if (added === false) { feed = null; return loadNotes(); }   // 隔太久，新提交超过一页接不上：整份重来
     await fillFeed(feed.shown);
@@ -1847,7 +1852,20 @@ async function commitDetail(sha) {
     commitCache = Object.fromEntries(keep);
     try { localStorage.setItem('commitCache', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
   }
-  return c.files.map((f) => ({ ...f, key: `${sha}:${f.path}`, sha, msg: c.msg, at: c.at }));
+  return c.files.map((f) => {
+    const key = `${sha}:${f.path}`, post = { ...f, key, sha, msg: c.msg, at: c.at };
+    // 缓存里是原提交的新增行。显示、切回片段和重新点赞都用同一份校订。
+    const fix = feed.corrections?.posts?.[key];
+    if (fix) {
+      post.revision = { sha: feed.corrections.sha, ranges: fix.ranges };
+      if (fix.edits) post.text = f.text.split('\n').map((line, i) => fix.edits[i] ?? line).join('\n');
+    } else if (likes[key]?.revision) {
+      // 校订表暂时取不到，只显示已核对的摘要，仍可看全文。
+      post.revision = likes[key].revision;
+      post.text = likes[key].head;
+    }
+    return post;
+  });
 }
 // 再打开主页：只取每个文件夹最新一页，没见过的提交加进来。接不上（新的超过一页）返回 false
 async function newCommits() {
@@ -1946,7 +1964,8 @@ function toggleLike(n) {
   const before = { ...likes }, key = n.key;
   const head = (n.text.split('\n').map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).find(Boolean) || '').slice(0, 40);
   if (likes[key]) delete likes[key];
-  else likes[key] = { at: new Date().toISOString(), path: n.path, sha: n.sha, msg: n.msg, wrote: n.at, head };
+  else likes[key] = { at: new Date().toISOString(), path: n.path, sha: n.sha, msg: n.msg, wrote: n.at, head,
+    ...(n.revision ? { revision: n.revision } : {}) };
   const want = likes[key];                                      // 点的那一刻是赞还是取消：排队时 likes 会被前一个请求换掉（2026-12-14：连点两个，第二个丢了）
   drawLikes();
   if (DEMO) return;
