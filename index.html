@@ -509,12 +509,12 @@ function showChat() {
       <h2 id="voiceTitle">语音转文字</h2>
       <p>按住输入框说话，松开填入文字，上滑取消。一次最多 60 秒，点发送才会发给对方。</p>
       <select id="voiceMode" aria-label="识别方式">
-        <option value="live">本机实时识别 · 普通话</option>
-        <option value="file">松手转写 · 硅基流动</option>
+        <option value="file">硅基流动 · 识别准（默认）</option>
+        <option value="live">本机识别 · 不联网，准确度一般</option>
       </select>
       <p id="liveNote">首次加载约 25 MB，之后可复用缓存。语音只在本机识别，无需密钥。</p>
       <div id="fileOptions" hidden>
-        <p>松手后录音会发给硅基流动的 SenseVoiceSmall。请在<a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">硅基流动</a>实名后新建 API 密钥。密钥只保存在本机浏览器。</p>
+        <p>说话时录音分段发给硅基流动的 SenseVoiceSmall 识别，松手后很快出字。请在<a href="https://cloud.siliconflow.cn/account/ak" target="_blank" rel="noopener noreferrer">硅基流动</a>实名后新建 API 密钥。密钥只保存在本机浏览器。</p>
         <input id="voiceKey" type="password" aria-label="硅基流动 API 密钥" autocomplete="off" autocapitalize="off" spellcheck="false">
       </div>
       <div id="voiceError" role="alert"></div>
@@ -594,55 +594,69 @@ function setText(t) { const box = $('box'); box.value = t; syncBox(); box.setSel
 function focusBox() { const box = $('box'); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); }
 function submit() { const t = text(); if (t) { cancelVoice(); setText(''); send(t); } }
 
-// ---------- 语音输入（默认本机边录边识别，松手后写入草稿；另保留整段转写）----------
+// ---------- 语音输入（默认硅基流动 SenseVoiceSmall：边说边分段发出去识别，松手后写入草稿；另保留本机实时识别）----------
 let cancelVoice = () => {};
 window.addEventListener('pagehide', () => cancelVoice());
 window.addEventListener('blur', () => cancelVoice());
 document.addEventListener('visibilitychange', () => { if (document.hidden) cancelVoice(); });
 
-// 手机常见 MP4 和电脑常见 WebM 都优先转成单声道 16 kHz WAV。
-async function voiceAudio(blob) {
-  let audio;
-  try { audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await blob.arrayBuffer()); }
-  catch {
-    const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
-    return new File([blob], 'voice.' + ext, { type: blob.type });
-  }
-  const samples = audio.getChannelData(0);
-  const buf = new ArrayBuffer(44 + samples.length * 2), view = new DataView(buf);
+const SENSE_URL = 'https://api.siliconflow.cn/v1/audio/transcriptions';
+const SENSE_OPTS = { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' };   // 预热和正式请求要一样，才走同一条连接
+
+// 麦克风采到的样本（通常 48 kHz）按块取平均降到 16 kHz，直接拼成单声道 WAV，不用再录文件、解码
+function wavFile(chunks, rate) {
+  let n = 0;
+  for (const c of chunks) n += c.length;
+  const all = new Float32Array(n);
+  n = 0;
+  for (const c of chunks) { all.set(c, n); n += c.length; }
+  const step = rate / 16000, out = Math.floor(all.length / step);
+  const buf = new ArrayBuffer(44 + out * 2), view = new DataView(buf);
   const tag = (off, text) => { for (let i = 0; i < text.length; i++) view.setUint8(off + i, text.charCodeAt(i)); };
   tag(0, 'RIFF'); view.setUint32(4, buf.byteLength - 8, true); tag(8, 'WAVEfmt ');
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, audio.sampleRate, true); view.setUint32(28, audio.sampleRate * 2, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true);
   view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  tag(36, 'data'); view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  tag(36, 'data'); view.setUint32(40, out * 2, true);
+  for (let i = 0; i < out; i++) {
+    const from = Math.floor(i * step), to = Math.max(from + 1, Math.floor((i + 1) * step));
+    let sum = 0;
+    for (let k = from; k < to; k++) sum += all[k];
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sum / (to - from))) * 32767, true);
+  }
   return new File([buf], 'voice.wav', { type: 'audio/wav' });
 }
 
+// 一段录音的文字；这一段没说话返回空字符串，由调用的地方决定提示
 async function transcribeVoice(file, key, signal) {
   const body = new FormData();
   body.append('model', 'FunAudioLLM/SenseVoiceSmall');
   body.append('file', file);
-  const r = await fetch('https://api.siliconflow.cn/v1/audio/transcriptions', {
-    method: 'POST', headers: { Authorization: `Bearer ${key}` }, body, signal,
-    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-  });
+  const r = await fetch(SENSE_URL, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body, signal, ...SENSE_OPTS });
   if (r.status === 401 || r.status === 403) throw new Error('请轻点麦克风检查硅基流动密钥和实名认证');
   if (r.status === 429) throw new Error('语音识别请求过多，请稍后重试');
   if (!r.ok) throw new Error(`语音识别失败（${r.status}），请重试`);
   const result = await r.json();
-  const words = typeof result.text === 'string' ? result.text.replace(/<\|[^|<>]*\|>/g, '').trim() : '';
-  if (!words) throw new Error('没有听清，请再说一次');
-  return words;
+  return typeof result.text === 'string' ? result.text.replace(/<\|[^|<>]*\|>/g, '').trim() : '';
+}
+
+// 第一次连硅基流动要握手约 1.5 秒（12-16 实测）。手指一按下就先发个空请求把连接建好，
+// 松手发录音时直接用这条连接；20 秒内不重复发。
+let senseWarm = -Infinity;
+function warmSense(key) {
+  if (performance.now() - senseWarm < 20000) return;
+  senseWarm = performance.now();
+  fetch(SENSE_URL, { method: 'HEAD', headers: { Authorization: `Bearer ${key}` }, ...SENSE_OPTS }).catch(() => {});
 }
 
 function voiceSettings(available) {
   const dialog = $('voiceSetup'), mode = $('voiceMode'), input = $('voiceKey'), error = $('voiceError');
   const keyName = 'senseVoiceKey';
-  const current = () => available && localStorage.getItem('voiceMode') !== 'file' ? 'live' : 'file';
-  mode.options[0].disabled = !available;
-  if (!available) mode.options[0].textContent = '当前浏览器不支持实时识别';
+  // 默认硅基流动（12-16 用户：本机的不准）。换了个存的名字：原来的 voiceMode 会被本机识别自动写成 live，不再看它
+  const current = () => available && localStorage.getItem('voiceEngine') === 'live' ? 'live' : 'file';
+  const liveOption = mode.querySelector('option[value="live"]');
+  liveOption.disabled = !available;
+  if (!available) liveOption.textContent = '当前浏览器不支持本机识别';
   mode.onchange = () => {
     $('liveNote').hidden = mode.value !== 'live';
     $('fileOptions').hidden = mode.value !== 'file';
@@ -654,7 +668,7 @@ function voiceSettings(available) {
     $('voiceForget').hidden = !saved;
     input.placeholder = saved ? '已设置，可粘贴新密钥更换' : '粘贴硅基流动 API 密钥';
     input.value = ''; mode.value = current(); mode.onchange();
-    if (!available) error.textContent = '当前浏览器没有实时识别，可用松手转写。';
+    if (!available) error.textContent = '当前浏览器不能本机识别，只能用硅基流动。';
     dialog.showModal();
   }
   dialog.onclose = () => { input.value = ''; };
@@ -668,7 +682,7 @@ function voiceSettings(available) {
     }
     try {
       if (key) localStorage.setItem(keyName, key);
-      localStorage.setItem('voiceMode', mode.value);
+      localStorage.setItem('voiceEngine', mode.value);
     } catch { error.textContent = '本机无法保存设置，请检查浏览器存储'; return; }
     dialog.close(); toast('已保存');
   };
@@ -676,7 +690,7 @@ function voiceSettings(available) {
   return { open, current, key: () => localStorage.getItem(keyName) };
 }
 
-// 按下即隐藏光标，同时准备麦克风（允许过才开），轻点或手指挪开就关掉。
+// 按下即隐藏光标，先连上语音服务；长按成立才开麦克风（轻点不碰麦克风，免得听筒一开一关）。
 // 长按成立才显示声波、锁住编辑：键盘没开时不让它弹出来，键盘开着时不收起，输入栏不跳。
 function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush }) {
   const field = $('composer'), mic = $('mic'), box = $('box'), root = document.documentElement;
@@ -703,7 +717,7 @@ function bindVoiceHold({ prepare, begin, slide, release, cancel, settings, flush
       box.setSelectionRange(pos, pos);
       box.scrollTop = scroll;
       begin(pos);
-    }, 380);                                       // 380 ms 才算长按，免得慢一点的轻点被当成说话；麦克风按下就开了，不丢开头
+    }, 380);                                       // 380 ms 才算长按，免得慢一点的轻点被当成说话
   }
   function move(x, y) {
     if (press.held) slide(press.y - y >= 55);
@@ -763,12 +777,6 @@ function setupVoice() {
   const retry = '本机识别未就绪，请重试或轻点麦克风切换方式';
   let active = null, worker = null, serial = 0;
   const sessions = new Map();
-  // 麦克风已允许才在按下时提前打开，免得轻点输入框弹出权限框。
-  let micOK = false;
-  navigator.permissions?.query({ name: 'microphone' }).then((p) => {
-    const sync = () => { micOK = p.state === 'granted'; };
-    sync(); p.onchange = sync;
-  }).catch(() => {});
 
   function engine() {
     if (worker) return worker;
@@ -791,9 +799,8 @@ function setupVoice() {
     return w;
   }
 
-  // 已使用语音的设备空闲时提前准备模型，不申请麦克风权限。
-  if (!DEMO && config.current() === 'live' && !navigator.connection?.saveData &&
-      (config.key() || localStorage.getItem('voiceMode') === 'live')) {
+  // 选了本机实时识别的设备，空闲时提前准备模型，不申请麦克风权限。
+  if (!DEMO && config.current() === 'live' && !navigator.connection?.saveData) {
     const warm = () => {
       if (!document.hidden && config.current() === 'live') { try { engine(); } catch {} }
     };
@@ -801,11 +808,9 @@ function setupVoice() {
     else setTimeout(warm, 800);
   }
 
-  function wave(s, samples) {
-    let sum = 0;
-    for (const v of samples) sum += v * v;
-    const level = Math.min(1, Math.sqrt(Math.sqrt(sum / samples.length) * 6));
-    s.levels.unshift(level);
+  const loudness = (samples) => { let sum = 0; for (const v of samples) sum += v * v; return Math.sqrt(sum / samples.length); };
+  function wave(s, rms) {
+    s.levels.unshift(Math.min(1, Math.sqrt(rms * 6)));
     if (s.levels.length > middle + 1) s.levels.pop();
     hud.classList.remove('waiting');
     const t = performance.now() / 320;
@@ -829,7 +834,6 @@ function setupVoice() {
   }
   function stopMic(s) {
     clearTimeout(s.limit);
-    if (s.recorder?.state === 'recording') s.recorder.stop();
     s.stream?.getTracks().forEach(t => t.stop());
   }
   function finish(s, note) {
@@ -850,7 +854,7 @@ function setupVoice() {
     finish(s);
   }
 
-  // 首次下载模型时可能连说几段。按松手顺序回填，避开拼音组词、选字和下一次长按。
+  // 连说几段时按松手顺序回填，避开拼音组词、选字和下一次长按。
   function flush() {
     if (gesture.editing() || !box.isConnected) return;
     for (const s of sessions.values()) {
@@ -873,20 +877,39 @@ function setupVoice() {
       }
     }
   }
+
+  // 硅基流动：说话中间停顿超过 0.7 秒（这一段已说了 1 秒以上），就先把这一段发出去识别，
+  // 松手时只剩最后一小段要等。样本发出去就从内存里拿掉。
+  function cut(s) {
+    if (!s.voiced) { s.pcm = []; return; }       // 这一段没说话，不发
+    const p = transcribeVoice(wavFile(s.pcm, s.rate), s.key, s.request.signal);
+    p.catch(() => {});
+    s.parts.push(p); s.pcm = []; s.voiced = false; s.quiet = s.spoken = 0;
+  }
+  function hear(s, samples, rms) {
+    s.pcm.push(samples);
+    if (rms > .015) { s.voiced = true; s.quiet = 0; s.spoken += samples.length; }
+    else if (s.voiced) s.quiet += samples.length;
+    if (s.voiced && s.quiet > s.rate * .7 && s.spoken > s.rate) cut(s);
+  }
   function endStream(s) {
     if (!sessions.has(s.id) || s.sent) return;
     s.sent = true;
     closeAudio(s);
-    worker.postMessage({ type: 'finish', id: s.id });
+    if (s.live) return worker.postMessage({ type: 'finish', id: s.id });
+    cut(s);
+    Promise.all(s.parts).then((texts) => {
+      if (!sessions.has(s.id)) return;
+      s.words = texts.join('');
+      flush();
+    }, (e) => finish(s, e instanceof TypeError ? '连不上硅基流动，请检查网络后重试' : e instanceof SyntaxError ? '语音识别返回异常，请重试' : e.message));
   }
   function stopRecording(s) {
     if (s.stopping) return;
     s.stopping = true;
-    if (s.live) {
-      s.node.port.postMessage('flush');
-      // 部分浏览器断开音轨后不再派发最后一次音频事件。
-      s.flushTimer = setTimeout(() => endStream(s), 100);
-    }
+    s.node.port.postMessage('flush');
+    // 部分浏览器断开音轨后不再派发最后一次音频事件。
+    s.flushTimer = setTimeout(() => endStream(s), 100);
     stopMic(s);
   }
   function started(s) {
@@ -908,45 +931,27 @@ function setupVoice() {
     const node = s.node = new AudioWorkletNode(audio, 'voice-input', {
       numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit'
     });
-    node.onprocessorerror = () => finish(s, retry);
+    s.rate = audio.sampleRate;
+    node.onprocessorerror = () => finish(s, s.live ? retry : '录音中断，请重试');
     node.port.onmessage = ({ data }) => {
       if (!sessions.has(s.id) || s.sent) return;
       if (!data) return endStream(s);
-      if (!s.stopping) wave(s, data);
-      worker.postMessage({ type: 'samples', id: s.id, samples: data }, [data.buffer]);
+      const rms = loudness(data);
+      if (!s.stopping) wave(s, rms);
+      if (s.live) worker.postMessage({ type: 'samples', id: s.id, samples: data }, [data.buffer]);
+      else hear(s, data, rms);
     };
-    worker.postMessage({ type: 'start', id: s.id, sampleRate: audio.sampleRate });
+    if (s.live) worker.postMessage({ type: 'start', id: s.id, sampleRate: audio.sampleRate });
     s.source = audio.createMediaStreamSource(s.stream);
     s.source.connect(node);
     started(s);
-    try { localStorage.setItem('voiceMode', 'live'); } catch {}
-  }
-
-  async function recognize(s) {
-    if (!sessions.has(s.id) || s.request) return;
-    clearTimeout(s.deadline);
-    const blob = new Blob(s.chunks, { type: s.chunks[0]?.type || s.recorder.mimeType });
-    if (!blob.size) return finish(s, '没有录到声音，请重试');
-    s.request = new AbortController();
-    s.deadline = setTimeout(() => finish(s, '语音识别超时，请重试'), 30000);
-    try {
-      const file = await voiceAudio(blob);
-      if (!sessions.has(s.id)) return;
-      s.words = await transcribeVoice(file, s.key, s.request.signal);
-      flush();
-    } catch (e) {
-      finish(s, e instanceof TypeError ? '连不上硅基流动，请检查网络后重试' : e instanceof SyntaxError ? '语音识别返回异常，请重试' : e.message);
-    }
   }
   async function record(s) {
-    if (s.recording) return;
-    s.recording = true;
-    if (!navigator.mediaDevices?.getUserMedia || (!s.live && !window.MediaRecorder))
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode)
       return finish(s, '当前浏览器无法录音，请用 Safari 打开');
     try {
       if (s.live) engine();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
-      micOK = true;
       // 权限弹窗返回时，手指可能已经松开，不能在后台补录。
       if (active !== s) {
         stream.getTracks().forEach(t => t.stop());
@@ -955,17 +960,7 @@ function setupVoice() {
       }
       s.stream = stream;
       stream.getAudioTracks()[0].onended = () => finish(s, '录音中断，请重试');
-      if (s.live) return await listen(s);
-      const rec = s.recorder = new MediaRecorder(stream);
-      rec.onerror = () => finish(s, '录音中断，请重试');
-      rec.ondataavailable = e => { if (sessions.has(s.id) && e.data.size) s.chunks.push(e.data); };
-      rec.onstop = () => {
-        if (!sessions.has(s.id)) return;
-        s.stopped = true;
-        if (s.released) recognize(s);
-        else if (!s.stopping) finish(s, '录音中断，请重试');
-      };
-      rec.start(500); started(s);
+      await listen(s);
     } catch (e) {
       const note = e.name === 'NotAllowedError' ? '请允许网页访问麦克风后重试' : '无法开启麦克风，请检查设备和权限';
       if (sessions.has(s.id)) finish(s, note);
@@ -973,24 +968,27 @@ function setupVoice() {
     }
   }
 
-  // 手指按下：先建好这次录音；麦克风允许过就马上打开，长按成立时多半已经在录。
+  // 手指按下：先建好这次录音、把硅基流动的连接热起来；麦克风等长按成立再开。
   function prepare() {
     cancel();
     if (DEMO) return;
     const live = config.current() === 'live';
-    if (!live && (!config.key() || localStorage.getItem('voiceMode') !== 'file')) return;
-    const s = active = { id: ++serial, live, levels: [], chunks: [] };
+    if (!live && !config.key()) return;
+    const s = active = { id: ++serial, live, levels: [] };
     sessions.set(s.id, s);
-    if (!live) s.key = config.key();
-    if (micOK) record(s);
+    if (!live) {
+      s.key = config.key(); s.request = new AbortController();
+      s.pcm = []; s.parts = []; s.voiced = false; s.quiet = s.spoken = 0;
+      warmSense(s.key);
+    }
   }
   function begin(pos) {
     if (DEMO) return toast('演示页不使用麦克风');
     const s = active;
     if (!s) return config.open();
     s.shown = true; s.shownAt = performance.now(); s.draft = box.value; s.pos = pos;
-    hud.hidden = false; hud.className = s.start ? '' : 'waiting'; field.classList.add('active');
-    if (!s.start) s.deadline = setTimeout(() => finish(s, '麦克风未就绪，请检查权限'), 10000);
+    hud.hidden = false; hud.className = 'waiting'; field.classList.add('active');
+    s.deadline = setTimeout(() => finish(s, '麦克风未就绪，请检查权限'), 10000);
     record(s);
   }
   function slide(cancel) {
@@ -1002,12 +1000,11 @@ function setupVoice() {
     const s = active;
     if (!s || s.released) return;
     if (s.cancel) return finish(s);
-    if (!s.start || performance.now() - Math.max(s.start, s.shownAt) < 220) return finish(s, '说话时间太短');
+    if (!s.start || performance.now() - s.start < 220) return finish(s, '说话时间太短');
     s.released = true; active = null; hide(); clearTimeout(s.deadline);
-    s.deadline = setTimeout(() => finish(s, s.live ? retry : '录音中断，请重试'), s.live ? 60000 : 5000);
+    s.deadline = setTimeout(() => finish(s, s.live ? retry : '语音识别超时，请重试'), s.live ? 60000 : 30000);
     stopRecording(s);
-    if (s.live && s.words !== undefined) flush();
-    if (!s.live && s.stopped) recognize(s);
+    if (s.words !== undefined) flush();
   }
 
   const gesture = bindVoiceHold({ prepare, begin, slide, release, cancel, settings: config.open, flush });
