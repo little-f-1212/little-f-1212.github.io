@@ -251,10 +251,26 @@
   }
   #log.open { transform: none; }
   #log header .ttl { flex: 1; text-align: center; font-weight: 600; margin-right: 52px; }
-  .ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; }
+  .ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; font-variant-numeric: tabular-nums; }
   .ov > div { background: var(--it); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; min-width: 0; }
-  .ov .k, .ov .s { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ov .v { font-size: 17px; font-weight: 600; white-space: nowrap; }
+  .ov .k, .ov .s { color: var(--muted); font-size: 11px; }
+  .ov .v { font-size: 16px; font-weight: 600; }
+  .ov .v.expiry { font-size: clamp(12px, 3.8vw, 16px); }
+  .ov .quota { grid-column: 1 / -1; padding: 10px 12px; }
+  .quota-head, .quota-value { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 4px; font-size: 12px; }
+  .quota-head b { font-size: 14px; }
+  .quota-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 6px; }
+  .quota-track { height: 5px; border-radius: 5px; background: var(--tag); position: relative; margin: 4px 0 6px; }
+  .quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+  .quota-track b { position: absolute; top: -2px; width: 2px; height: 9px; border-radius: 1px; background: var(--text); }
+  .ov .bad { color: var(--danger); }
+  .quota-alert { font-size: 12px; margin-top: 4px; }
+  @media (max-width: 360px) {
+    .ov { padding: 8px; gap: 6px; }
+    .ov > div, .ov .quota { padding: 8px; }
+    .ov .v { font-size: 14px; }
+    .quota-windows { gap: 10px; }
+  }
   .tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: 24px; padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
   .tabs button { border: none; background: none; padding: 9px 0 7px; color: var(--muted); font-size: 15px; border-bottom: 2px solid transparent; }
   .tabs button.on { color: var(--text); border-color: var(--accent); }
@@ -487,7 +503,8 @@ const stateText = (all) => {
   const bad = !t.length ? '' : all ? t.map((x) => `<div class="bad">${esc(x)}</div>`).join('')
     : ` · <span class="bad">${esc(t[0])}${t.length > 1 ? ` 等 ${t.length} 条` : ''}</span>`;
   return (status.state === 'awake' ? `<span class="on">醒着</span> · ${utc(status.since)} 起`
-    : status.state === 'dozing' ? '打盹中 · 发消息几分钟内会醒'     // 2026-12-06 醒睡改版：打盹算醒着，留言会叫醒它
+    : status.state === 'dozing' && Date.parse(status.rest_until) > Date.now() ? `打盹中 · 额度休息至 ${utc(status.rest_until, true)}`
+    : status.state === 'dozing' ? '打盹中 · 发消息几分钟内会醒'
     : status.state === 'asleep' ? `睡着${status.next ? ` · ${countdown(status.next)}` : ''}` : '还没醒过') + bad;
 };
 function countdown(iso) {                           // 离醒还有多久；页面每分钟刷新时跟着重画，不另开计时器
@@ -2000,8 +2017,9 @@ function toggleLike(n) {
 
 // ---------- 日志（主页点大头像）----------
 // 房子写进他的私有仓库 LOG（服务器 日志.py）。不放它的仓库：它看到房子在记它每一步，会受影响。
-//   总览.json             {born, wakes, stamina: {five_hour: {left, back}, seven_day: {left, back}}, backup, disk_gb, token_expires}
-//                         left 是离封顶线还剩的百分比，back 是回满时间
+//   总览.json             {born, wakes, stamina, quota, backup, disk_gb}
+//                         stamina 各窗口的 used 是实际已用百分比，back 是重置时间。旧 left 按封顶线折算，不能当实际剩余。
+//                         quota 记录采样、查询、订阅到期时间、封顶线和同步状态。网页只读房子写好的总览。
 //   醒来/YYYY-MM-DD.jsonl 按醒来那天分文件，只追加。它睡下时追加一行这次醒来：
 //     {id: 20261204T193002Z, start, end, turns, used: {five_hour, seven_day}, next, how: self|stamina|timeout|error, error,
 //      woke: {unread, online, likes, remembered: [m1…]}, steps: [{at, k, …}]}
@@ -2017,10 +2035,11 @@ function toggleLike(n) {
 //   记忆.json             现在的每条记忆：[{id, level: raw|day|week|month, kind: impression|summary|line, weight, recalls, keys, text, made,
 //                          history: [{at, ev: 记下|想起|并成|单独留下|往下走一层, wake, from: [编号]}]}]
 const WAKE_PAGE = 10;
-const dayCache = {};                                // {YYYY-MM-DD: {w, h}}；以前的日子不会再变，这次打开页面里取过就不再取
+const dayCache = {};                                // {YYYY-MM-DD: {w, h, version}}，版本未变时复用
 let logData = null, logTab = 'wake', wakesShown = WAKE_PAGE;
+let overview = null, overviewRequest = 0, overviewFailed = false;
 const openWakes = new Set(), openMems = new Set();
-const ghText = (path) => gh(encodeURI(path), { headers: { Accept: 'application/vnd.github.raw' }, text: true });
+const ghText = (path, cache = 'default') => gh(encodeURI(path), { headers: { Accept: 'application/vnd.github.raw' }, text: true, cache });
 const parseLines = (t) => t.split('\n').flatMap((l) => { try { return l.trim() ? [JSON.parse(l)] : []; } catch { return []; } });
 const hms = (iso) => new Date(iso).toISOString().slice(11, 19);
 const span = (ms) => { const m = Math.round(ms / 60e3); return m < 1 ? '不到 1 分钟' : m < 60 ? `${m} 分钟` : m < 1440 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${Math.floor(m / 1440)} 天`; };
@@ -2038,39 +2057,64 @@ function openLog() {
   $('lbody').onclick = onLogClick;
   p.classList.add('open');
   wakesShown = WAKE_PAGE;
+  if (!DEMO) refreshOverview();
   refreshLog();
 }
+// 总览独立加载。日志或记忆文件很大、暂时读不到，也能看到已同步的额度。
+async function refreshOverview() {
+  const box = $('ov'), id = ++overviewRequest;
+  try {
+    const raw = await ghText(`/repos/${LOG}/contents/总览.json`, 'no-store');
+    const next = JSON.parse(raw);
+    if (id !== overviewRequest || box !== $('ov')) return;
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw new Error('总览无效');
+    const previous = Date.parse(overview?.quota?.checked_at);
+    if (Number.isFinite(previous) && !(Date.parse(next.quota?.checked_at) >= previous)) throw new Error('总览版本过旧');
+    overview = next;
+    overviewFailed = false;
+  } catch {
+    if (id !== overviewRequest || box !== $('ov')) return;
+    overviewFailed = true;
+  }
+  drawOverview();
+}
 async function refreshLog() {
+  const body = $('lbody');
+  body._loading = true;
   try { await loadLog(); await ensureWakes(wakesShown); }
   catch (e) {
-    $('lbody').innerHTML = `<div class="none">${/^40[49]/.test(e.message) ? '还没有日志：房子还没开始记' : '没加载出来：' + esc(e.message.slice(0, 60))}</div>`;
+    body.innerHTML = `<div class="none">${/^40[49]/.test(e.message) ? '还没有日志：房子还没开始记' : '没加载出来：' + esc(e.message.slice(0, 60))}</div>`;
     return;
-  }
-  drawLog();
+  } finally { body._loading = false; }
+  if (body === $('lbody')) drawLog();
 }
-// 总览、记忆、有哪些日子：每次打开都取（文件列表一次取全）；最近两天的也重取（还在往里追加，跨午夜的印象补在前一天）
+// 先比对 Git 文件版本，只有变过的记忆和日志才重新下载。
 async function loadLog() {
-  if (DEMO) { logData = demoLog(); return; }
-  const [tree, over, mem] = await Promise.all([
-    gh(`/repos/${LOG}/git/trees/main?recursive=1`),
-    ghText(`/repos/${LOG}/contents/总览.json`).then(JSON.parse),
-    ghText(`/repos/${LOG}/contents/记忆.json`).then(JSON.parse)]);
-  const files = new Set(tree.tree.map((f) => f.path));
-  const days = [...new Set([...files].flatMap((f) => (/^(醒来|房子)\/(\d{4}-\d\d-\d\d)\.jsonl$/.exec(f) || []).slice(2)))].sort().reverse();
-  days.slice(0, 2).forEach((d) => delete dayCache[d]);
-  logData = { over, mem, days, files };
+  if (DEMO) { logData = demoLog(); overview = logData.over; return; }
+  const state = status.state, since = status.since, body = $('lbody');
+  const tree = await gh(`/repos/${LOG}/git/trees/main?recursive=1`, { cache: 'no-store' });
+  const files = new Map(tree.tree.map((f) => [f.path, f.sha]));
+  const mem = logData && files.get('记忆.json') && files.get('记忆.json') === logData.files.get('记忆.json')
+    ? logData.mem : await ghText(`/repos/${LOG}/contents/记忆.json`, 'no-store').then(JSON.parse);
+  if (body !== $('lbody')) throw new Error('日志已重新打开');
+  const days = [...new Set([...files.keys()].flatMap((f) => (/^(醒来|房子)\/(\d{4}-\d\d-\d\d)\.jsonl$/.exec(f) || []).slice(2)))].sort().reverse();
+  logData = { mem, days, files, state, since };
 }
 async function loadDay(d) {
-  if (dayCache[d]) return;
-  const get = (dir) => (logData.files.has(`${dir}/${d}.jsonl`) ? ghText(`/repos/${LOG}/contents/${dir}/${d}.jsonl`).then(parseLines) : []);
+  if (DEMO) return;
+  const { files } = logData;
+  const version = `${files.get(`醒来/${d}.jsonl`)}:${files.get(`房子/${d}.jsonl`)}`;
+  if (dayCache[d]?.version === version) return;
+  const get = (dir) => (files.has(`${dir}/${d}.jsonl`) ? ghText(`/repos/${LOG}/contents/${dir}/${d}.jsonl`, 'no-store').then(parseLines) : []);
   const [w, h] = await Promise.all([get('醒来'), get('房子')]);
+  if (files !== logData.files) throw new Error('日志已更新');
   const byId = {};                                  // 印象、醒着时的步骤都是后补的行：按 id 合进那次醒来，步骤接起来
   for (const { steps, ...r } of w) {
     const o = Object.assign(byId[r.id] ||= { steps: [] }, r);
     if (steps) o.steps.push(...steps);
   }
   for (const o of Object.values(byId)) o.steps.sort((a, b) => a.at.localeCompare(b.at));
-  dayCache[d] = { w: Object.values(byId).filter((r) => r.start), h };
+  dayCache[d] = { w: Object.values(byId).filter((r) => r.start), h, version };
 }
 async function ensureWakes(n) {                     // 取够 n 次醒来：从最新一天往前一天天数，没取的先取
   let got = 0;                                      // （2026-12-14：原来数全部缓存，往回翻过再打开，最新两天被清掉了也不取）
@@ -2104,17 +2148,58 @@ function timeline() {                               // 前 wakesShown 次醒来�
   const items = [...wakes.map((w) => ({ at: w.start, w })), ...house.map((h) => ({ at: h.at, h }))].sort((a, b) => b.at.localeCompare(a.at));
   return { items, more };
 }
+function quotaHtml(o, now) {
+  const q = o.quota, sampled = Date.parse(q?.sampled_at), checked = Date.parse(q?.checked_at);
+  const sourceTime = Number.isFinite(sampled) ? sampled : checked;
+  const hasSample = Number.isFinite(sourceTime), expired = Date.parse(q?.expires_at) <= now;
+  const old = hasSample && q.interval_minutes > 0 && now - sourceTime > 2 * q.interval_minutes * 60000;
+  const stamp = hasSample ? `${utc(sourceTime, true)} UTC ${Number.isFinite(sampled) ? '采样' : '查询'}` : '待同步';
+  const alert = overviewFailed ? '未能刷新总览' : expired ? '订阅已到期'
+    : q?.rate_limited ? '服务限流' : q?.error ? '额度同步失败' : old ? '采样较早' : '';
+  const valid = x => Number.isFinite(x) && x >= 0 && x <= 100;
+  const percent = x => `${+x.toFixed(4)}%`;
+  const interval = [5, 15, 30, 60].includes(q?.interval_minutes) ? ` · 活动时每 ${q.interval_minutes} 分钟查询` : '';
+  function windowHtml(key, label) {
+    const slot = o.stamina?.[key], back = Date.parse(slot?.back), cap = q?.caps?.[key];
+    const known = hasSample && !expired && valid(slot?.used) && back > now;
+    const used = known ? slot.used : null, capped = known && valid(cap) && used >= cap;
+    const reset = expired ? '订阅已到期' : back > now ? `${utc(back, true)} 重置`
+      : back <= now ? '周期已结束，待同步' : hasSample ? '等待新周期数据' : '待同步';
+    return `<div>
+      <div class="quota-value"><span>${label}已用</span><strong class="v${capped ? ' bad' : ''}">${known ? percent(used) : '—'}</strong></div>
+      <div class="quota-track" aria-hidden="true">${known ? `<i style="width:${used}%"></i>` : ''}${valid(cap) ? `<b style="left:${cap}%"></b>` : ''}</div>
+      <div class="${capped ? 'bad ' : ''}s">剩余 ${known ? percent(100 - used) : '—'} · ${capped ? '已达上限' : '封顶'} ${valid(cap) ? percent(cap) : '—'}</div>
+      <div class="s">${reset}</div></div>`;
+  }
+  return `<div class="quota">
+    <div class="quota-head"><b>Claude 独享额度</b><span class="s">${stamp}</span></div>
+    ${alert ? `<div class="quota-alert bad">${alert}${hasSample && !expired ? '，仅供参考' : ''}</div>` : ''}
+    <div class="quota-windows">${windowHtml('five_hour', '5 小时')}${windowHtml('seven_day', '7 天')}</div>
+    ${Number.isFinite(checked) ? `<div class="s" style="margin-top:6px">上次同步 ${utc(checked, dayOf(checked) !== dayOf(now))} UTC${!expired && !q.error && !q.rate_limited ? interval : ''}</div>` : ''}</div>`;
+}
 function drawOverview() {
-  const o = logData.over, now = Date.now(), today = dayOf(new Date().toISOString());
-  const left = (w) => { const x = o.stamina?.[w]; return !x || Date.parse(x.back) < now ? 100 : Math.round(x.left); };
-  const back = o.stamina?.five_hour && Date.parse(o.stamina.five_hour.back) > now && left('five_hour') < 100 ? `${utc(o.stamina.five_hour.back)} 回满` : '5 小时';
-  const born = Math.round((Date.parse(today) - Date.parse(dayOf(o.born))) / 86400e3) + 1;
-  const todayN = wakesList().filter((w) => dayOf(w.start) === today).length;
-  const tok = Math.ceil((Date.parse(o.token_expires) - now) / 86400e3);
-  $('ov').innerHTML = `
-    <div><div class="k">出生</div><div class="v">第 ${born} 天</div><div class="s">醒了 ${o.wakes} 次</div><div class="s">今天 ${todayN} 次</div></div>
-    <div><div class="k">体力</div><div class="v">${left('five_hour')}%</div><div class="s">${back}</div><div class="s">本周 ${left('seven_day')}%</div></div>
-    <div><div class="k">备份</div><div class="v">${o.backup ? utc(o.backup, dayOf(o.backup) !== today) : '—'}</div><div class="s">磁盘余 ${o.disk_gb}G</div><div class="s${tok <= 30 ? ' bad' : ''}">令牌 ${tok} 天</div></div>`;
+  const box = $('ov'), o = overview;
+  if (!box) return;
+  if (!o) {
+    if (overviewFailed) box.innerHTML = '<div class="quota bad">总览暂时无法加载，额度待同步</div>';
+    return;
+  }
+  const now = Date.now(), today = dayOf(now), expires = Date.parse(o.quota?.expires_at);
+  const born = Number.isFinite(Date.parse(o.born)) ? Math.round((Date.parse(today) - Date.parse(dayOf(o.born))) / 86400e3) + 1 : '—';
+  const todayN = logData ? wakesList().filter((w) => dayOf(w.start) === today).length : '—';
+  const expiry = Number.isFinite(expires) ? dayOf(expires) : '—';
+  const backup = Date.parse(o.backup);
+  const html = `${quotaHtml(o, now)}
+    <div><div class="k">出生</div><div class="v">第 ${born} 天</div><div class="s">醒了 ${esc(o.wakes ?? '—')} 次</div><div class="s">今天 ${todayN} 次</div></div>
+    <div><div class="k">备份</div><div class="v">${Number.isFinite(backup) ? utc(backup) : '—'}</div>
+      <div class="s">${Number.isFinite(backup) ? dayOf(backup) : '暂无备份'}</div><div class="s">磁盘余 ${esc(o.disk_gb ?? '—')}G</div></div>
+    <div><div class="k">订阅到期</div><div class="v expiry${expires <= now ? ' bad' : ''}">${expiry}</div>
+      <div class="s">${Number.isFinite(expires) ? `${utc(expires)} UTC` : '待同步'}</div>
+      ${expires <= now ? '<div class="s bad">已到期</div>' : ''}</div>`;
+  if (box._lastOverview === html) return;
+  const scroll = $('lscroll'), height = box.offsetHeight, top = scroll.scrollTop;
+  box.innerHTML = box._lastOverview = html;
+  if (top > height) scroll.scrollTop = top + box.offsetHeight - height;
 }
 
 const HOW = { self: '自己停下', stamina: '体力到线，被叫停', timeout: '醒满 4 小时，被叫停', error: '出错停下',
@@ -2195,28 +2280,45 @@ function onLogClick(e) {
   else if (at('#moreWakes')) moreWakes();
   else if (at('.wh')) {
     const card = at('.wk'), id = card.dataset.id;
+    const current = wakesList().find((x) => x.id === id);
+    if (!current) return drawLog();
     openWakes.has(id) ? openWakes.delete(id) : openWakes.add(id);
-    card.outerHTML = wakeCard(wakesList().find((x) => x.id === id));   // 只重画这一张
+    card.outerHTML = wakeCard(current);   // 只重画这一张
   } else if (at('.mem')) {
     const row = at('.mem'), id = row.dataset.id;
+    const current = logData.mem.find((x) => x.id === id);
+    if (!current) return drawLog();
     openMems.has(id) ? openMems.delete(id) : openMems.add(id);
-    row.outerHTML = memHtml(logData.mem.find((x) => x.id === id));
+    row.outerHTML = memHtml(current);
   }
 }
-// 日志开着、它醒着（或最上面那张还没收尾）：每分钟重取一次，只重画最上面那张卡片，展开的输出保持展开
+// 切回前台和原有的每分钟检查都更新小份总览。醒睡状态变了再同步相应日志。
+function syncStatusAndLog() {
+  const ready = loadStatus();
+  if (DEMO || !$('log')?.classList.contains('open')) return;
+  refreshOverview();
+  ready.then(refreshLiveLog).catch(() => {});
+}
 async function refreshLiveLog() {
-  if (DEMO || !logData || !$('log').classList.contains('open')) return;
-  if (status.state !== 'awake' && !wakesList().some((w) => !w.end)) return;
-  try { await loadLog(); await ensureWakes(wakesShown); } catch { return; }
+  const body = $('lbody');
+  if (!logData || !body || !$('log').classList.contains('open') || body._loading) return;
+  const before = wakesList();
+  if (status.state === logData.state && status.since === logData.since &&
+      status.state !== 'awake' && !before.some((w) => !w.end)) return;
+  body._loading = true;
+  try { await loadLog(); await ensureWakes(wakesShown); }
+  finally { body._loading = false; }
+  if (body !== $('lbody') || !$('log').classList.contains('open')) return;
+  drawOverview();
   if (logTab !== 'wake') return;
   const w = wakesList()[0], el = w && $('lbody').querySelector(`.wk[data-id="${CSS.escape(w.id)}"]`);
+  if (w && w === before[0] && w.end) return;
   if (!el) return drawLog();
   const opened = [...el.querySelectorAll('.st')].flatMap((r) => [...r.querySelectorAll('[data-fold]')]
     .map((b, i) => (b.nextElementSibling.hidden ? null : [r.dataset.s, i])).filter(Boolean));
   el.outerHTML = wakeCard(w);
   const card = $('lbody').querySelector(`.wk[data-id="${CSS.escape(w.id)}"]`);
   for (const [s, i] of opened) card.querySelector(`.st[data-s="${s}"]`)?.querySelectorAll('[data-fold]')[i]?.click();
-  drawOverview();
 }
 async function moreWakes() {                       // 只把更早的接在后面，已展开的卡片不动
   const had = timeline().items.length;
@@ -2374,11 +2476,15 @@ function syncSoon() {
     resumeTimer = 0;
     if (!chatVisible()) return;
     refresh(false, !lastFullSync || Date.now() - lastFullSync >= 60000);
-    loadStatus();
+    syncStatusAndLog();
   }, 100);
 }
 function resumeChat() {
   if (document.hidden || !$('list')) return;
+  if (navigator.onLine === false && $('log')?.classList.contains('open') && !DEMO) {
+    overviewFailed = true;
+    drawOverview();
+  }
   pushedSoFar().catch(() => {});
   clearNotes();
   syncSoon();
@@ -2394,8 +2500,7 @@ setInterval(() => {
 }, 10000);
 setInterval(() => {
   if (!chatVisible()) return;
-  loadStatus();
-  refreshLiveLog().catch(() => {});
+  syncStatusAndLog();
   ping().catch(() => {});
 }, 60000);
 
@@ -2460,8 +2565,10 @@ function demoLog() {
         { at: t(14), k: '整理', text: '演示：记忆整理了 1 组' }],
   };
   return {
-    over: { born: w3, wakes: 3, stamina: { five_hour: { left: 92, back: t(-3) }, seven_day: { left: 98, back: t(-100) } },
-            backup: t(2), disk_gb: 58, token_expires: new Date(Date.now() + 365 * 86400e3).toISOString() },
+    over: { born: w3, wakes: 3, stamina: { five_hour: { used: 28, back: t(-3) }, seven_day: { used: 67, back: t(-100) } },
+            quota: { sampled_at: t(.1), checked_at: t(.1), expires_at: t(-720), interval_minutes: 60,
+              rate_limited: false, error: false, caps: { five_hour: 85, seven_day: 94 } },
+            backup: t(2), disk_gb: 58 },
     days: [day],
     mem: [
       { id: 'm3', level: 'raw', kind: 'impression', weight: 3, recalls: 0, keys: ['演示', '文章', '笔记'], text: '演示：这里是潜意识写下的印象。', made: s(2, 1600),
