@@ -1788,25 +1788,41 @@ function drawPush() {
 const FEED_PAGE = 10, COMMIT_PAGE = 30, COMMIT_KEEP = 300;
 let feed = null;                                    // {streams: {目录: {shas, page, done}}, commits: {sha: 日期}, posts: [条], shown}
 let commitCache = (() => { try { return JSON.parse(localStorage.getItem('commitCache') || '{}'); } catch { return {}; } })();
-const fullText = {};                                // {路径: 现在的全文}，这次打开页面的内存里
 localStorage.removeItem('noteMeta');                // 以前按文件显示时存的，不用了
 
+// 校订表按「提交:路径」记录原动态和已经并回原文的片段。取不到时沿用本次已核对的版本。
+async function noteCorrections() {
+  if (DEMO) return null;
+  try {
+    const table = JSON.parse(await ghText(`/repos/${LOG}/contents/笔记校订.json?ref=main`));
+    if (table?.sha && table.posts && table.mergedInto) return table;
+  } catch { /* 首次加载失败时不展示未经校订的片段 */ }
+  if (feed?.corrections) return feed.corrections;
+  throw new Error('日记校订暂时无法加载，请稍后重新打开主页');
+}
+
 let seenAtOpen = null;                              // 这次打开主页时，上次看到的最上面那条
-async function loadNotes() {
+let notesLoading = null;
+function loadNotes() {
+  if (!notesLoading) notesLoading = refreshNotes().finally(() => { notesLoading = null; });
+  return notesLoading;
+}
+async function refreshNotes() {
   const fresh = !feed;
   seenAtOpen = localStorage.getItem('feedSeen');
+  if (feed) feed.fullText = {};                      // 重新进入主页后「看全文」要重新取最新一版
   if (!fresh) drawPosts();                          // 先把内存里的画出来，再去看有没有新的
   try {
-    if (fresh) feed = { streams: Object.fromEntries(NOTE_DIRS.map((d) => [d, { shas: [], page: 0, done: false }])), commits: {}, posts: [], shown: FEED_PAGE };
+    if (fresh) feed = { streams: Object.fromEntries(NOTE_DIRS.map((d) => [d, { shas: [], page: 0, done: false }])), commits: {}, posts: [], shown: FEED_PAGE, fullText: {} };
     const [l, added, corrections] = await Promise.all([
-      fetchLikes(), fresh ? null : newCommits(),
-      DEMO ? null : feed.corrections || ghText(`/repos/${LOG}/contents/笔记校订.json`).then(JSON.parse).catch(() => null)
+      fetchLikes(), fresh ? null : newCommits(), noteCorrections()
     ]);
-    if (corrections && !feed.corrections && !fresh) $('posts')?.replaceChildren();
+    if (added === false) { feed = null; return refreshNotes(); }   // 隔太久，新提交超过一页接不上：整份重来
+    const changed = !fresh && JSON.stringify(corrections) !== JSON.stringify(feed.corrections);
     feed.corrections = corrections;
     likes = l;
-    if (added === false) { feed = null; return loadNotes(); }   // 隔太久，新提交超过一页接不上：整份重来
     await fillFeed(feed.shown);
+    if (changed) $('posts')?.replaceChildren();
   } catch (e) {
     if (fresh) feed = null;
     if (!$('posts')?.querySelector('.post')) $('posts').innerHTML = `<div class="none">没加载出来：${esc(e.message.slice(0, 60))}</div>`;
@@ -1852,7 +1868,8 @@ async function commitDetail(sha) {
     commitCache = Object.fromEntries(keep);
     try { localStorage.setItem('commitCache', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
   }
-  return c.files.map((f) => {
+  // 从原始提交缓存取出后、分页计数前合并，保留原动态的标题、时间和点赞键。
+  return c.files.filter((f) => !feed.corrections?.mergedInto?.[`${sha}:${f.path}`]?.length).map((f) => {
     const key = `${sha}:${f.path}`, post = { ...f, key, sha, msg: c.msg, at: c.at };
     // 缓存里是原提交的新增行。显示、切回片段和重新点赞都用同一份校订。
     const fix = feed.corrections?.posts?.[key];
@@ -1860,7 +1877,7 @@ async function commitDetail(sha) {
       post.revision = { sha: feed.corrections.sha, ranges: fix.ranges };
       if (fix.edits) post.text = f.text.split('\n').map((line, i) => fix.edits[i] ?? line).join('\n');
     } else if (likes[key]?.revision) {
-      // 校订表暂时取不到，只显示已核对的摘要，仍可看全文。
+      // 兼容已有校订记录的旧赞。
       post.revision = likes[key].revision;
       post.text = likes[key].head;
     }
@@ -1899,8 +1916,8 @@ function drawPosts() {
   const show = feed.posts.slice(0, feed.shown);
   if (!show.length) { box.innerHTML = '<div class="none">还没有动态</div>'; return; }
   const have = [...box.querySelectorAll('.post')].map((el) => el.dataset.k);
-  if (have.length && have.every((k) => show.some((n) => n.key === k))) {      // 已经画好的不动：新的插到最上面，更早的接到后面
-    const top = show.findIndex((n) => n.key === have[0]);
+  const top = show.findIndex((n) => n.key === have[0]);
+  if (top >= 0 && have.every((k, i) => show[top + i]?.key === k)) {  // 只有连续的一段才能直接前后追加
     box.querySelector('.post').insertAdjacentHTML('beforebegin', show.slice(0, top).map(postHtml).join(''));
     const last = box.querySelector(`.post[data-k="${CSS.escape(have.at(-1))}"]`), after = show.findIndex((n) => n.key === have.at(-1));
     last.insertAdjacentHTML('afterend', show.slice(after + 1).map(postHtml).join(''));
@@ -1944,6 +1961,7 @@ async function onPostClick(e) {
   } else if (e.target.closest('.like')) toggleLike(n);
   else if (e.target.closest('.talk')) { closeProfile(); setTarget(CHAT); setText(`说的是 ${n.path}\n`); focusBox(); }
   else if (e.target.closest('.whole')) {
+    const fullText = feed.fullText;
     const btn = e.target.closest('.whole'), whole = btn.dataset.on !== '1';
     if (whole && !(n.path in fullText)) {
       try {
