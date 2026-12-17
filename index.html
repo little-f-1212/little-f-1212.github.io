@@ -251,26 +251,10 @@
   }
   #log.open { transform: none; }
   #log header .ttl { flex: 1; text-align: center; font-weight: 600; margin-right: 52px; }
-  .ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; font-variant-numeric: tabular-nums; }
+  .ov { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px; }
   .ov > div { background: var(--it); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; min-width: 0; }
-  .ov .k, .ov .s { color: var(--muted); font-size: 11px; }
-  .ov .v { font-size: 16px; font-weight: 600; }
-  .ov .v.expiry { font-size: clamp(12px, 3.8vw, 16px); }
-  .ov .quota { grid-column: 1 / -1; padding: 10px 12px; }
-  .quota-head, .quota-value { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0 4px; font-size: 12px; }
-  .quota-head b { font-size: 14px; }
-  .quota-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 6px; }
-  .quota-track { height: 5px; border-radius: 5px; background: var(--tag); position: relative; margin: 4px 0 6px; }
-  .quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
-  .quota-track b { position: absolute; top: -2px; width: 2px; height: 9px; border-radius: 1px; background: var(--text); }
-  .ov .bad { color: var(--danger); }
-  .quota-alert { font-size: 12px; margin-top: 4px; }
-  @media (max-width: 360px) {
-    .ov { padding: 8px; gap: 6px; }
-    .ov > div, .ov .quota { padding: 8px; }
-    .ov .v { font-size: 14px; }
-    .quota-windows { gap: 10px; }
-  }
+  .ov .k, .ov .s { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov .v { font-size: 17px; font-weight: 600; white-space: nowrap; }
   .tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: 24px; padding: 0 16px; background: var(--bg); border-bottom: 1px solid var(--line); }
   .tabs button { border: none; background: none; padding: 9px 0 7px; color: var(--muted); font-size: 15px; border-bottom: 2px solid transparent; }
   .tabs button.on { color: var(--text); border-color: var(--accent); }
@@ -2149,53 +2133,42 @@ function timeline() {                               // 前 wakesShown 次醒来�
   return { items, more };
 }
 function quotaHtml(o, now) {
+  // 沿用旧三栏里的体力卡，用商家实际已用量算剩余。过期或没有读数时不猜满额。
   const q = o.quota, sampled = Date.parse(q?.sampled_at), checked = Date.parse(q?.checked_at);
-  const sourceTime = Number.isFinite(sampled) ? sampled : checked;
-  const hasSample = Number.isFinite(sourceTime), expired = Date.parse(q?.expires_at) <= now;
-  const old = hasSample && q.interval_minutes > 0 && now - sourceTime > 2 * q.interval_minutes * 60000;
-  const stamp = hasSample ? `${utc(sourceTime, true)} UTC ${Number.isFinite(sampled) ? '采样' : '查询'}` : '待同步';
-  const alert = overviewFailed ? '未能刷新总览' : expired ? '订阅已到期'
-    : q?.rate_limited ? '服务限流' : q?.error ? '额度同步失败' : old ? '采样较早' : '';
+  const source = Number.isFinite(sampled) ? sampled : checked;
+  const expired = Date.parse(q?.expires_at) <= now;
   const valid = x => Number.isFinite(x) && x >= 0 && x <= 100;
-  const percent = x => `${+x.toFixed(4)}%`;
-  const interval = [5, 15, 30, 60].includes(q?.interval_minutes) ? ` · 活动时每 ${q.interval_minutes} 分钟查询` : '';
-  function windowHtml(key, label) {
+  function read(key) {
     const slot = o.stamina?.[key], back = Date.parse(slot?.back), cap = q?.caps?.[key];
-    const known = hasSample && !expired && valid(slot?.used) && back > now;
-    const used = known ? slot.used : null, capped = known && valid(cap) && used >= cap;
-    const reset = expired ? '订阅已到期' : back > now ? `${utc(back, true)} 重置`
-      : back <= now ? '周期已结束，待同步' : hasSample ? '等待新周期数据' : '待同步';
-    return `<div>
-      <div class="quota-value"><span>${label}已用</span><strong class="v${capped ? ' bad' : ''}">${known ? percent(used) : '—'}</strong></div>
-      <div class="quota-track" aria-hidden="true">${known ? `<i style="width:${used}%"></i>` : ''}${valid(cap) ? `<b style="left:${cap}%"></b>` : ''}</div>
-      <div class="${capped ? 'bad ' : ''}s">剩余 ${known ? percent(100 - used) : '—'} · ${capped ? '已达上限' : '封顶'} ${valid(cap) ? percent(cap) : '—'}</div>
-      <div class="s">${reset}</div></div>`;
+    const known = Number.isFinite(source) && !expired && back > now && valid(slot?.used);
+    return { known, left: known ? `${Math.round(100 - slot.used)}%` : '—',
+      capped: known && valid(cap) && slot.used >= cap,
+      back, used: slot?.used };
   }
-  return `<div class="quota">
-    <div class="quota-head"><b>Claude 独享额度</b><span class="s">${stamp}</span></div>
-    ${alert ? `<div class="quota-alert bad">${alert}${hasSample && !expired ? '，仅供参考' : ''}</div>` : ''}
-    <div class="quota-windows">${windowHtml('five_hour', '5 小时')}${windowHtml('seven_day', '7 天')}</div>
-    ${Number.isFinite(checked) ? `<div class="s" style="margin-top:6px">上次同步 ${utc(checked, dayOf(checked) !== dayOf(now))} UTC${!expired && !q.error && !q.rate_limited ? interval : ''}</div>` : ''}</div>`;
+  const short = read('five_hour'), week = read('seven_day');
+  const stale = q?.interval_minutes > 0 && now - source > q.interval_minutes * 120000;
+  const warning = expired ? '订阅已到期' : overviewFailed ? '刷新失败' : q?.rate_limited ? '服务限流'
+    : q?.error ? '同步失败' : week.capped ? '本周已封顶' : short.capped ? '5 小时已封顶' : stale ? '采样较早' : '';
+  const reset = !short.known ? '待同步' : short.used > 0 ? `${utc(short.back)} 回满` : '5 小时';
+  return `<div><div class="k">体力</div><div class="v">${short.left}</div><div class="s">${warning ? `<span class="bad">${warning}</span>` : reset}</div><div class="s">本周 ${week.left}</div></div>`;
 }
 function drawOverview() {
   const box = $('ov'), o = overview;
   if (!box) return;
   if (!o) {
-    if (overviewFailed) box.innerHTML = '<div class="quota bad">总览暂时无法加载，额度待同步</div>';
+    if (overviewFailed) box.innerHTML = '<div class="bad" style="grid-column:1/-1">总览暂时无法加载，额度待同步</div>';
     return;
   }
   const now = Date.now(), today = dayOf(now), expires = Date.parse(o.quota?.expires_at);
   const born = Number.isFinite(Date.parse(o.born)) ? Math.round((Date.parse(today) - Date.parse(dayOf(o.born))) / 86400e3) + 1 : '—';
   const todayN = logData ? wakesList().filter((w) => dayOf(w.start) === today).length : '—';
-  const expiry = Number.isFinite(expires) ? dayOf(expires) : '—';
+  const days = Math.ceil((expires - now) / 86400e3);
+  const expiry = !Number.isFinite(days) ? '订阅 —' : days <= 0 ? '订阅已到期' : `订阅 ${days} 天`;
   const backup = Date.parse(o.backup);
-  const html = `${quotaHtml(o, now)}
+  const html = `
     <div><div class="k">出生</div><div class="v">第 ${born} 天</div><div class="s">醒了 ${esc(o.wakes ?? '—')} 次</div><div class="s">今天 ${todayN} 次</div></div>
-    <div><div class="k">备份</div><div class="v">${Number.isFinite(backup) ? utc(backup) : '—'}</div>
-      <div class="s">${Number.isFinite(backup) ? dayOf(backup) : '暂无备份'}</div><div class="s">磁盘余 ${esc(o.disk_gb ?? '—')}G</div></div>
-    <div><div class="k">订阅到期</div><div class="v expiry${expires <= now ? ' bad' : ''}">${expiry}</div>
-      <div class="s">${Number.isFinite(expires) ? `${utc(expires)} UTC` : '待同步'}</div>
-      ${expires <= now ? '<div class="s bad">已到期</div>' : ''}</div>`;
+    ${quotaHtml(o, now)}
+    <div><div class="k">备份</div><div class="v">${Number.isFinite(backup) ? utc(backup, dayOf(backup) !== today) : '—'}</div><div class="s">磁盘余 ${esc(o.disk_gb ?? '—')}G</div><div class="s">${days <= 3 ? `<span class="bad">${expiry}</span>` : expiry}</div></div>`;
   if (box._lastOverview === html) return;
   const scroll = $('lscroll'), height = box.offsetHeight, top = scroll.scrollTop;
   box.innerHTML = box._lastOverview = html;
