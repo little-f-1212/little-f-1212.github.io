@@ -316,7 +316,7 @@ const API = 'https://api.github.com';
 const LOG = 'little-f-1212/room-log';                     // 他的私有仓库：它的日志（房子写）、消息提醒订阅（push 分支）
 const SITE = 'https://little-f-1212.github.io/';   // 本页放在小号自己的站点：它的仓库归它，不放他的东西
 const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 私有的聊天图片和视频
-const VIDEO_LIMIT = 50_000_000;                     // 50 MB 以内直接传原文件
+const VIDEO_LIMIT = 50_000_000;                     // 大于 50 MB 先压缩
 const NOTE_DIRS = ['diary', 'topics'];             // 主页"动态"里放的笔记；private/、core.md 这些不放
 const STICKERS = [['hi', '你好'], ['happy', '开心'], ['haha', '哈哈'], ['love', '爱你'], ['shy', '害羞'],
                   ['what', '疑问'], ['wow', '惊讶'], ['sad', '难过'], ['night', '晚安']];
@@ -1483,9 +1483,36 @@ function send(body, file) {
   draw(); keepBottom();
   deliver(o);
 }
+// 附件在选取设备上处理。只运行与发布版本匹配的模块，不把令牌传给它。
+let attachmentModule;
+function attachmentTools() {
+  if (!attachmentModule) attachmentModule = (async () => {
+    const signal = new AbortController();
+    const t = setTimeout(() => signal.abort(), 30000);
+    try {
+      const r = await fetch(API + '/repos/little-f-1212/media-tools/git/blobs/4600c804827847f5718aa598375e3d2a4047da74', {
+        headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github.raw+json' },
+        cache: 'no-store', redirect: 'error', credentials: 'omit', signal: signal.signal,
+      });
+      if (!r.ok) throw new Error('无法读取附件组件');
+      const data = await r.arrayBuffer();
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+      if (Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') !== '10e34347bdcbf013ec72357c3982b195638ebb2f348e86bec2869377d12ea6ee')
+        throw new Error('附件组件校验失败');
+      const url = URL.createObjectURL(new Blob([data], {type:'text/javascript'}));
+      try { return await import(url); } finally { URL.revokeObjectURL(url); }
+    } finally { clearTimeout(t); }
+  })().catch(e => { attachmentModule = null; throw e; });
+  return attachmentModule;
+}
+
 async function sendImage(file) {
   let img;
   try { img = await shrink(file); } catch { return toast('这张图读不出来'); }
+  if (!DEMO) {
+    try { img = await (await attachmentTools()).photo(file, img); }
+    catch { return toast('图片处理失败，未上传，请稍后重试'); }
+  }
   const o = { lid: 'l' + Date.now() + Math.random().toString(36).slice(2, 6), issue: target, title: targetTitle || '聊天',
               body: '', img, at: new Date().toISOString(), status: 'sending', live: true };
   outbox.push(o); saveOutbox();
@@ -1581,6 +1608,19 @@ async function uploadVideo(o) {
   const key = '/pending-video/' + o.lid;
   let cache;
   if (!DEMO && window.caches) cache = await caches.open('pending-video').catch(() => null);
+  if (!o.file && cache) o.file = await (await cache.match(key))?.blob();
+  if (!o.file) return stop('视频缓存已失效，请重新选择视频');
+  if (!DEMO) {
+    let tools;
+    try { tools = await attachmentTools(); }
+    catch (e) { toast('附件组件暂不可用，视频未上传，请稍后重试'); throw e; }
+    try { o.file = await tools.video(o.file); }
+    catch { return stop('无法安全处理此视频，未上传。请使用标准 MOV 或 MP4'); }
+    if (o.path && cache && o.cached) {
+      try { await cache.put(key, new Response(o.file)); }
+      catch { o.cached = false; saveOutbox(); }
+    }
+  }
   if (!o.path) {
     const ext = videoExt(o.file) || 'video';
     o.path = `${o.at.slice(0, 7).replace('-', '/')}/${crypto.randomUUID()}.${ext}`;
@@ -1589,8 +1629,6 @@ async function uploadVideo(o) {
       catch { /* 空间不足时仅在本页重试 */ }
     }
   }
-  if (!o.file && cache) o.file = await (await cache.match(key))?.blob();
-  if (!o.file) return stop('视频缓存已失效，请重新选择视频');
   // 封面放在视频旁边（同名加 .jpg），聊天里和搜索结果里显示；取不到封面就不传，显示深色卡片
   const poster = o.poster || await o.posterJob;
   if (poster && !o.posterUp) {
@@ -1634,7 +1672,11 @@ async function deliver(o) {
       c = recent.find((m) => m.user?.login === ME && m.body === o.body);
     }
     if (o.video && !o.uploaded && !(await uploadVideo(o))) return;
-    if (o.img && !o.uploaded) {                    // 先把图传到图片仓库，再发一条带图的消息
+    if (o.img && !o.uploaded) {                    // 包括旧版队列恢复的图片
+      if (!DEMO) {
+        try { o.img = await (await attachmentTools()).photo(null, o.img); }
+        catch (e) { toast('图片处理失败，未上传，请稍后重试'); throw e; }
+      }
       const d = new Date(o.at), path = `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${o.lid.slice(-4)}.jpg`;
       if (DEMO) await new Promise((r) => setTimeout(r, 400));
       else await gh(`/repos/${IMG_REPO}/contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: '图片', content: o.img.split(',')[1] }) })
