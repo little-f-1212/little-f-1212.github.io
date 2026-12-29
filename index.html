@@ -2,6 +2,8 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; script-src 'self' blob: 'sha256-wjZS02ZpILpcsHBq6O5tXRLle5dh6mKwtlXyvp0yJsI='; script-src-attr 'none'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob: https://api.github.com https://api.siliconflow.cn; manifest-src 'self'; font-src 'self'; frame-src 'none'">
 <!-- 聊天页（2026-12-04 Claude 写，同日改版）：消息存在 room-1204/home 的 Issues 里；令牌只存在打开它的这台手机里。
      改版：顶栏固定（键盘弹出只缩聊天区）、发送先显示、Ripple 表情包、输入框比聊天区白一点、点顶栏进它的主页
      （备注只存本机、名字和签名读它的 GitHub 资料、笔记当动态，长的折叠，可以赞和"聊聊"）。
@@ -312,7 +314,7 @@
 // Issue #1 聊天；#2 他上次打开聊天页的时间（本页写）；#3 它醒着还是睡着（房子写，JSON）；#4 他赞过的动态（本页写，JSON {提交:路径: {at, path, sha, msg, wrote, head}}）
 const OWNER = 'room-1204', REPO = 'home', CHAT = 1, ONLINE = 2, STATUS = 3, LIKES = 4, ME = 'little-f-1212';
 const NOT_CHAT = [ONLINE, STATUS, LIKES];
-const API = 'https://api.github.com';
+
 const LOG = 'little-f-1212/room-log';                     // 他的私有仓库：它的日志（房子写）、消息提醒订阅（push 分支）
 const SITE = 'https://little-f-1212.github.io/';   // 本页放在小号自己的站点：它的仓库归它，不放他的东西
 const IMG_REPO = 'room-1204/chat-images', IMG_URL = `https://github.com/${IMG_REPO}/blob/main/`;   // 私有的聊天图片和视频
@@ -322,9 +324,9 @@ const STICKERS = [['hi', '你好'], ['happy', '开心'], ['haha', '哈哈'], ['l
                   ['what', '疑问'], ['wow', '惊讶'], ['sad', '难过'], ['night', '晚安']];
 const DEMO = location.hash === '#demo';             // 只用假数据看样子，不联网
 const $ = (id) => document.getElementById(id);
-let token = localStorage.getItem('token') || '';
+let token = ''; // 页面只持有会话标识。
 let target = CHAT, targetTitle = '';
-let msgs = DEMO ? [] : JSON.parse(localStorage.getItem('msgs') || '[]');   // 从 GitHub 读到的消息；最近 300 条存手机，打开时先画出来再去对
+let msgs = DEMO ? [] : JSON.parse(localStorage.getItem('msgs.v2') || '[]');   // 从 GitHub 读到的消息；最近 300 条存手机，打开时先画出来再去对
 let savedMsgs = '';
 let outbox = DEMO ? [] : JSON.parse(localStorage.getItem('outbox') || '[]');   // 还没发成功的（发送中 / 失败）
 let status = {}, profile = JSON.parse(localStorage.getItem('profile') || '{}'), likes = {};
@@ -347,10 +349,10 @@ function render(md) {                             // 够用就行的 Markdown：
   // <a href="… 插进 alt 里把属性截断，后面的字就成了 img 的属性，能写出 onerror 执行脚本，页面里存着他的令牌）
   const blocks = [], tags = [];
   const tag = (html) => `\u0001${tags.push(html) - 1}\u0001`;
-  let s = esc(md || '').replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
+  let s = esc(String(md || '').replace(/[\u0000\u0001]/g, '')).replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, code) => `\u0000${blocks.push(code) - 1}\u0000`);
   s = s.replace(/`([^`\n]+)`/g, (_, c) => tag(`<code>${c}</code>`))
        .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, src) => tag(src.startsWith(IMG_URL)
-         ? `<img class="photo" alt="${alt}" data-src="${src}"${photoReady[src] ? ` src="${photoReady[src]}"` : ''}>` : `<img alt="${alt}" src="${src}">`))
+         ? `<img class="photo" alt="${alt}" data-src="${src}"${photoReady[src] ? ` src="${photoReady[src]}"` : ''}>` : `<a href="${src}" target="_blank" rel="noopener noreferrer">${alt || "查看外部图片"}</a>`))
        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, url) => tag(`<a href="${url}" target="_blank" rel="noopener">${t}</a>`))
        .replace(/(^|[\s(（])(https?:\/\/[^\s<)）\u0000\u0001]+)/g, (_, pre, url) => pre + tag(`<a href="${url}" target="_blank" rel="noopener">${url}</a>`))
        .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
@@ -364,29 +366,288 @@ const stickerMd = (name, label) => `![${label}](${SITE}stickers/${name}.png)`;
 const displayName = () => localStorage.getItem('remark') || profile.name || OWNER;
 
 // ---------- GitHub ----------
-async function gh(path, opts = {}) {
-  const login = token;
-  const r = await fetch(API + path, {
-    ...opts,
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', ...(opts.headers || {}) },
-  });
-  if (r.status === 401 && login === token && !opts.signal?.aborted) {
-    localStorage.removeItem('token'); token = ''; showLogin('令牌失效了，重新粘贴一次'); throw new Error('401');
-  }
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-  return r.status === 204 ? null : opts.text ? r.text() : r.json();
-}
-const gql = (query, variables, signal) => gh('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }), signal })
-  .then((d) => { if (d.errors) throw new Error(d.errors[0].message); return d.data; });
 
-const EYES = 'reactions(content: EYES, first: 20) { nodes { user { login } } }';
-// 取最近有动静的 n 个 Issue、每个最后 m 条（按创建时间取的话，话题多了 #1 聊天会掉出去）
-const ISSUES = (n, m) => `query { repository(owner: "${OWNER}", name: "${REPO}") {
-  issues(last: ${n}, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes {
-    id number title body createdAt author { login } ${EYES}
-    comments(last: ${m}) { nodes { id body createdAt author { login } ${EYES} } } } } } }`;
-// 首次打开和长时间离开后对整份，其余只取最近消息。
-const TIMELINE = ISSUES(50, 100), RECENT = ISSUES(5, 20);
+// 只有独立工作线程持有 GitHub 凭据。固定操作、固定资源，页面不能提供请求头或任意查询。
+function githubWorker() {
+  'use strict';
+  let secret = '', dbPromise;
+  const home = '/repos/room-1204/home', photos = '/repos/room-1204/chat-images/contents/';
+  const log = '/repos/little-f-1212/room-log', subs = log + '/contents/推送订阅.json';
+  const modulePath = '/repos/little-f-1212/media-tools/git/blobs/b531611296dd50b1f68b8cf7a4ff1d2795d6a7bc';
+  const tickets = new Map(), commits = new Set(), chat = new Set([1]), targets = new Set();
+  const sha = /^[a-f0-9]{40}$/;
+  const allow = v => { if (!v) throw Error('操作不在聊天页权限内'); };
+  const note = s => typeof s === 'string' && /^(diary|topics)\/[^\\?#%\x00-\x1f]+\.md$/i.test(s)
+    && !s.normalize('NFKC').split('/').some(p => !p || p.startsWith('.') || /private|私密|钥匙|密码|锁/i.test(p));
+  const safePhoto = s => /^\d{4}\/\d{2}\/[a-z0-9_-]{1,120}\.(?:jpe?g|png|gif|heic|webp|avif|m4v|mov|mp4|webm)(?:\.jpg)?$/i.test(s);
+  const enc = new TextEncoder();
+  function database() {
+    if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open('ripple-access-v1', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('auth');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = req.onblocked = () => reject(Error('设备存储不可用'));
+    });
+    return dbPromise;
+  }
+  async function vault(data) {
+    const db = await database();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('auth', data ? 'readwrite' : 'readonly');
+      const st = tx.objectStore('auth'), r = data ? st.put(data,'chat') : st.get('chat');
+      tx.oncomplete = () => resolve(r.result);
+      tx.onabort = tx.onerror = () => reject(Error('设备存储失败'));
+    });
+  }
+  async function recover() {
+    const obj = await vault();
+    if (!obj) return '';
+    return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:obj.iv},obj.key,obj.box));
+  }
+  async function remember(value) {
+    const key = await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const box = await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(value));
+    await vault({key,iv,box});
+    return await recover() === value;
+  }
+  async function fetchGit(path, method, body, signal, accept, login = secret) {
+    allow(login && path.startsWith('/') && !path.includes('..'));
+    const r = await fetch('https://api.github.com' + path, {
+      method, body, signal, headers:{Authorization:'Bearer ' + login, Accept:accept || 'application/vnd.github+json'},
+      cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'
+    });
+    if (!r.ok) {
+      if (r.status === 401 && login === secret) secret = '';
+      throw Error(String(r.status));
+    }
+    return r;
+  }
+  async function login(value, signal) {
+    if (!value) value = await recover();
+    if (!value) return {active:false};
+    if (typeof value !== 'string' || !/^ghp_[a-zA-Z0-9]{30,150}$/.test(value)) throw Error('请使用聊天小号的经典令牌');
+    const r = await fetchGit('/user','GET',undefined,signal,undefined,value);
+    if ((await r.json()).login !== 'little-f-1212') throw Error('仅允许指定的聊天小号');
+    if ((r.headers.get('x-oauth-scopes')||'').trim() !== 'repo') throw Error('请只勾选 repo 权限');
+    secret = value;
+    let saved = false;
+    try { saved = (await recover() === value) || await remember(value); }
+    catch { try { saved = await remember(value); } catch {} }
+    return {active:true,saved};
+  }
+  async function unlockVoiceKey(login) {
+  const packed = 'cT7r32/cnNqS1hihldiyFSmIuvylUsBAvkuQFcedRVyhb3y3Z+t/QyJxmq0M1auoz6uD0GnRwHrrbQsRueib5IS/kdWMz5Ao4FKeS0NIf/p41EhpG1XVijB3BMTqSeQ=';
+  const bytes = Uint8Array.from(atob(packed), c => c.charCodeAt(0));
+  const encoder = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', encoder.encode(login), 'HKDF', false, ['deriveKey']);
+  const aes = await crypto.subtle.deriveKey({
+    name: 'HKDF', hash: 'SHA-256', salt: bytes.subarray(0, 16),
+    info: encoder.encode('ripple/voice/siliconflow/v1')
+  }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const clear = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(16, 28) }, aes, bytes.subarray(28));
+  return new TextDecoder().decode(clear);
+}
+  const eyes = 'reactions(content: EYES, first: 20) { nodes { user { login } } }';
+  const root = 'repository(owner: "room-1204", name: "home")';
+  const fields = 'id body createdAt author { login } ' + eyes;
+  async function graph(kind, v, signal) {
+    let query, variables;
+    if (kind === 'timeline' || kind === 'recent') {
+      const [n,m] = kind === 'timeline' ? [50,100] : [5,20];
+      query = 'query { '+root+' { issues(last: '+n+', orderBy: {field: UPDATED_AT, direction: ASC}) {nodes {number title '+fields+' comments(last: '+m+') {nodes {'+fields+'}}}}}}';
+    } else if (kind === 'topics') {
+      query = 'query { '+root+' {issues(last:50, orderBy:{field:UPDATED_AT,direction:ASC}) {nodes {number title comments {totalCount}}}}}';
+    } else if (kind === 'older') {
+      allow(chat.has(v.n) && (v.after === null || (typeof v.after === 'string' && v.after.length <= 512)));
+      query = 'query($n:Int!,$after:String) { '+root+' {issue(number:$n) {comments(first:100,after:$after) {pageInfo {hasNextPage endCursor} nodes {'+fields+'}}}}}';
+      variables = {n:v.n,after:v.after};
+    } else if (kind === 'read') {
+      allow(targets.has(v.id));
+      query = 'mutation($id:ID!){addReaction(input:{subjectId:$id,content:EYES}){clientMutationId}}';
+      variables = {id:v.id};
+    } else if (kind === 'note') {
+      allow(note(v.path));
+      query = 'query($expr:String!) { '+root+' { object(expression:$expr) { ... on Blob {text} } } }';
+      variables = {expr:'HEAD:' + v.path};
+    } else throw Error('不支持的操作');
+    const r = await fetchGit('/graphql','POST',JSON.stringify({query,variables}),signal);
+    const result = await r.json();
+    if (result.errors || !result.data) throw Error('GitHub 数据暂不可用');
+    const data = result.data;
+    const mark = m => { if (m?.author?.login === 'room-1204' && m.id) targets.add(m.id); };
+    if (data.repository?.issues) {
+      data.repository.issues.nodes = data.repository.issues.nodes.filter(x=>x.number===1 || x.number>4);
+      for (const x of data.repository.issues.nodes) {
+        chat.add(x.number); mark(x); x.comments.nodes?.forEach(mark);
+      }
+    }
+    data.repository?.issue?.comments.nodes.forEach(mark);
+    return data;
+  }
+  async function rest(req,signal) {
+    const {path,method,body} = req, get = method === 'GET', put = method === 'PUT';
+    allow(typeof path === 'string' && path.length < 900 && !/[\x00-\x20\\#]|\.{2}/.test(path));
+    const p = decodeURI(path);
+    allow(!p.includes('%') && !p.includes('..') && !p.includes('\\'));
+    let accept, mode = 'json', shape, send;
+    const payload = () => {
+      allow(typeof body === 'string');
+      const j = JSON.parse(body); allow(j && Object.getPrototypeOf(j) === Object.prototype);
+      return j;
+    };
+    if (p === '/users/room-1204' && get) {
+      shape = x => ({name:x.name,bio:x.bio});
+    } else if (p.startsWith(home+'/')) {
+      const s = p.slice(home.length);
+      const m = /^\/issues\/([1-9]\d*)\/comments$/.exec(s);
+      const retry = /^\/issues\/([1-9]\d*)\/comments\?since=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z&per_page=100$/.exec(s);
+      if (get && /^\/issues\/[234]$/.test(s)) shape = x => ({body:x.body});
+      else if (method === 'PATCH' && /^\/issues\/[24]$/.test(s)) {
+        const {body:text} = payload();
+        allow(typeof text === 'string' && text.length <= 65536);
+        const parsed = JSON.parse(text);
+        allow(s.endsWith('2') ? Array.isArray(parsed) && parsed.length <= 100 : parsed && Object.getPrototypeOf(parsed) === Object.prototype);
+        send = JSON.stringify({body:text}); shape = () => ({});
+      } else if (m && chat.has(+m[1]) && method === 'POST') {
+        const {body:text} = payload(); allow(typeof text === 'string' && text.trim() && text.length <= 65536);
+        send = JSON.stringify({body:text}); shape = x => ({node_id:x.node_id,created_at:x.created_at});
+      } else if (get && retry && chat.has(+retry[1])) {
+        shape = list => list.map(x=>({node_id:x.node_id,created_at:x.created_at,user:{login:x.user.login},body:x.body}));
+      } else if (get && /^\/commits\?path=(diary|topics)&per_page=30(?:&page=[1-9]\d*)?$/.test(s)) {
+        shape = list => list.map(x => {
+          commits.add(x.sha);
+          return {sha:x.sha,commit:{committer:{date:x.commit.committer.date}}};
+        });
+      } else if (get && s.startsWith('/commits/') && commits.has(s.slice(9))) {
+        shape = x => ({commit:{message:x.commit.message,committer:{date:x.commit.committer.date}},
+          files:x.files.filter(f=>note(f.filename)).map(({filename,additions,deletions,status,patch})=>({filename,additions,deletions,status,patch}))});
+      } else allow(false);
+    } else if (p.startsWith(photos)) {
+      const file = p.slice(photos.length);
+      allow(safePhoto(file));
+      if (get && req.raw) { mode='blob'; accept='application/vnd.github.raw'; }
+      else if (get) { accept='application/vnd.github.object+json'; shape=x=>({sha:x.sha}); }
+      else if (put) {
+        if (body instanceof Blob) {
+          // 大视频只接收已拆分的 Base64 数据，固定 JSON 封装，不能覆盖已有文件。
+          allow(body.size <= 66666668 && /\.(mp4|mov|m4v)$/i.test(file));
+          for (let i=0;i<body.size;i+=262144) allow(!/[^A-Za-z0-9+/=]/.test(await body.slice(i,i+262144).text()));
+          send = new Blob(['{"message":"视频","content":"',body,'"}'],{type:'application/json'});
+        } else {
+          const j=payload();
+          allow(typeof j.content==='string' && j.content.length <= 17000000 && !/[^A-Za-z0-9+/=]/.test(j.content) && file.endsWith('.jpg'));
+          send=JSON.stringify({message:/\.(?:mp4|mov|m4v)\.jpg$/i.test(file)?'视频封面':'图片',content:j.content});
+        }
+        shape=()=>({});
+      } else allow(false);
+    } else if (p === modulePath && get) {
+      accept='application/vnd.github.raw+json'; mode='blob';
+    } else if (p.startsWith(log + '/')) {
+      const s = p.slice(log.length);
+      if (get && /^\/contents\/(?:笔记校订\.json\?ref=main|总览\.json|记忆\.json|(?:醒来|房子)\/\d{4}-\d\d-\d\d\.jsonl)$/.test(s)) {
+        mode='text'; accept='application/vnd.github.raw';
+      } else if (get && s === '/git/trees/main?recursive=1') {
+        shape=x=>({tree:x.tree.filter(f=>/^(?:记忆\.json|(?:醒来|房子)\/\d{4}-\d\d-\d\d\.jsonl)$/.test(f.path)).map(f=>({path:f.path,sha:f.sha}))});
+      } else if (get && p === subs + '?ref=push') {
+        shape=x=>({content:x.content,sha:x.sha});
+      } else if (put && p === subs) {
+        const j=payload();
+        allow(j.branch==='push' && sha.test(j.sha) && typeof j.content==='string' && j.content.length <= 100000 && Array.isArray(JSON.parse(atob(j.content))));
+        send=JSON.stringify({branch:'push',sha:j.sha,message:'消息提醒订阅',content:j.content}); shape=()=>({});
+      } else allow(false);
+    } else allow(false);
+    const res = await fetchGit(path,method,send,signal,accept);
+    if (mode === 'blob') return res.blob();
+    if (mode === 'text') return res.text();
+    const data=await res.json();
+    return shape(data);
+  }
+  self.onmessage = async ({data:q}) => {
+    const {id,op} = q;
+    if (op === 'cancel') { tickets.get(id)?.abort(); return; }
+    const ac=new AbortController(); tickets.set(id,ac);
+    const timer=setTimeout(()=>ac.abort(),op==='login'?20000:180000);
+    try {
+      let value;
+      if (op==='login') value=await login(q.value,ac.signal);
+      else {
+        allow(secret);
+        if (op==='graph') value=await graph(q.kind,q.vars,ac.signal);
+        else if (op==='rest') value=await rest(q,ac.signal);
+        else if (op==='voice') value=await unlockVoiceKey(secret);
+        else allow(false);
+      }
+      self.postMessage({id,value});
+    } catch(e) {
+      const m = e.message || '';
+      self.postMessage({id,error:/^(?:\d{3}|请使用聊天小号的经典令牌|仅允许指定的聊天小号|请只勾选 repo 权限|操作不在聊天页权限内|GitHub 数据暂不可用)$/.test(m)?m:'请求未完成，请检查网络后重试'});
+    } finally { clearTimeout(timer);tickets.delete(id); }
+  };
+}
+
+
+let bridge, serial=0;
+const waiting = new Map();
+function bridgeCall(msg,signal) {
+  if (DEMO) return Promise.reject(Error('演示状态不联网'));
+  if (signal?.aborted) return Promise.reject(new DOMException('取消','AbortError'));
+  if (!bridge) {
+    const url=URL.createObjectURL(new Blob(['('+githubWorker.toString()+')()'],{type:'text/javascript'}));
+    try { bridge=new Worker(url); } finally { URL.revokeObjectURL(url); }
+    bridge.onmessage = ({data:{id,value,error}}) => {
+      const item=waiting.get(id);
+      if (!item) return;
+      item.finish();
+      if (error==='401' && item.session===token && token) {
+        token=''; showLogin('令牌已失效，请重新登录');
+      }
+      if (error) item.reject(Error(error)); else item.resolve(value);
+    };
+    bridge.onerror=()=>{
+      for(const item of waiting.values()){ item.finish(); item.reject(Error('安全组件加载失败，请重新打开页面')); }
+      bridge.terminate(); bridge=null; token='';
+      showLogin('安全组件加载失败，请重新打开页面');
+    };
+  }
+  return new Promise((resolve,reject)=>{
+    const id=++serial;
+    const finish=()=>{ waiting.delete(id); signal?.removeEventListener('abort',abort); };
+    function abort() {
+      finish(); bridge.postMessage({op:'cancel',id}); reject(new DOMException('取消','AbortError'));
+    }
+    waiting.set(id,{resolve,reject,finish,session:token});
+    signal?.addEventListener('abort',abort,{once:true});
+    try {bridge.postMessage({...msg,id});} catch(e) { finish();reject(e); }
+  });
+}
+async function openChat(value='') {
+  if (DEMO) return showChat();
+  const button=$('save');
+  if (button) button.disabled=true;
+  try {
+    const state=await bridgeCall({op:'login',value});
+    if (!state.active) return showLogin();
+    if (state.saved && value && localStorage.getItem('token')===value) localStorage.removeItem('token');
+    token=crypto.randomUUID();
+    showChat();
+    if (!state.saved) toast('设备未能加密保存登录凭据，当前会话可用');
+    clearNotes(); pushedSoFar().catch(()=>{}); pushSync().catch(()=>{});
+  } catch(e) {
+    const note=e.message==='401'?'令牌已失效，请重新登录':e.message;
+    showLogin(note);
+  }
+}
+async function gh(path,opts={}) {
+  return bridgeCall({op:'rest',path,method:opts.method||'GET',body:opts.body,raw:!!opts.raw},opts.signal);
+}
+const gql=(kind,vars,signal)=>bridgeCall({op:'graph',kind,vars},signal);
+const TIMELINE='timeline', RECENT='recent';
+function getMedia(url,signal) {
+  if (!url.startsWith(IMG_URL)) return Promise.reject(Error('附件路径错误'));
+  return gh('/repos/'+IMG_REPO+'/contents/'+url.slice(IMG_URL.length),{raw:true,signal});
+}
+
 
 const toMsg = (x, is) => ({ id: x.id, issue: is.number, title: is.title, body: x.body, at: x.createdAt, who: x.author?.login,
   eyes: x.reactions.nodes.map((n) => n.user && n.user.login) });
@@ -423,7 +684,7 @@ function cacheMessages() {
   if (DEMO) return;
   const j = JSON.stringify(msgs.slice(-300));
   if (j === savedMsgs) return;
-  try { localStorage.setItem('msgs', j); savedMsgs = j; } catch { /* 空间不足仍能正常同步 */ }
+  try { localStorage.setItem('msgs.v2', j); savedMsgs = j; } catch { /* 空间不足仍能正常同步 */ }
 }
 // 平时每个话题只取最近 100 条；搜过一次以后，更早的也合进来一起显示
 function withOlder(list) {
@@ -437,10 +698,10 @@ async function markRead() {
   if (DEMO || document.hidden) return;
   for (const m of msgs.filter((m) => m.who !== ME && !m.pushed && !m.eyes.includes(ME))) {
     if (document.hidden || !token) return;
-    if (markingRead.has(m.id)) continue;
+    if (markingRead.has(m.id) || m.who !== OWNER) continue;
     markingRead.add(m.id);
     try {
-      await gql('mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { clientMutationId } }', { id: m.id });
+      await gql('read', { id: m.id });
       const current = msgs.find(x => x.id === m.id);
       if (current && !current.eyes.includes(ME)) current.eyes.push(ME);
     } finally { markingRead.delete(m.id); }
@@ -516,13 +777,13 @@ function showLogin(note) {
   cancelVoice();
   $('app').innerHTML = `<div class="login">
     <b>第一次打开</b>
-    <p>${note || '粘贴你小号（little-f-1212）的 GitHub 令牌。它只存在这台手机里，不会上传到任何地方。'}</p>
+    <p>${esc(note || '') || '粘贴聊天小号 little-f-1212 的 GitHub 令牌。仅用于访问 GitHub，验证后在本机加密保存。'}</p>
     <input id="tok" type="password" placeholder="ghp_…" autocomplete="off" autocapitalize="off" spellcheck="false">
     <button id="save">保存</button></div>`;
   $('save').onclick = () => {
     const v = $('tok').value.trim();
     if (!v) return;
-    token = v; localStorage.setItem('token', v); showChat();
+    $('tok').value = ''; openChat(v);
   };
 }
 
@@ -706,19 +967,6 @@ function warmSense() {
   setTimeout(() => link.remove(), 20000);
 }
 
-// 静态站点只包含密文。以当前聊天令牌在本机解密，结果不写入浏览器存储。
-async function unlockVoiceKey(login) {
-  const packed = 'cT7r32/cnNqS1hihldiyFSmIuvylUsBAvkuQFcedRVyhb3y3Z+t/QyJxmq0M1auoz6uD0GnRwHrrbQsRueib5IS/kdWMz5Ao4FKeS0NIf/p41EhpG1XVijB3BMTqSeQ=';
-  const bytes = Uint8Array.from(atob(packed), c => c.charCodeAt(0));
-  const encoder = new TextEncoder();
-  const base = await crypto.subtle.importKey('raw', encoder.encode(login), 'HKDF', false, ['deriveKey']);
-  const aes = await crypto.subtle.deriveKey({
-    name: 'HKDF', hash: 'SHA-256', salt: bytes.subarray(0, 16),
-    info: encoder.encode('ripple/voice/siliconflow/v1')
-  }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  const clear = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(16, 28) }, aes, bytes.subarray(28));
-  return new TextDecoder().decode(clear);
-}
 
 function voiceSettings(available) {
   const dialog = $('voiceSetup'), mode = $('voiceMode'), input = $('voiceKey'), error = $('voiceError');
@@ -732,7 +980,7 @@ function voiceSettings(available) {
     input.placeholder = saved ? '已设置，粘贴新密钥可更换' : '粘贴 API 密钥';
   }
   const login = token;
-  if (!DEMO && login) unlockVoiceKey(login).then(value => {
+  if (!DEMO && login) bridgeCall({op:"voice"}).then(value => {
     if (login !== token || !dialog.isConnected) return;
     preset = value;
     showKeyOptions();
@@ -1238,9 +1486,7 @@ function loadPhotos(root) {
   root.querySelectorAll('img[data-src]:not([src])').forEach(async (img) => {   // 已经显示的不再碰（图片、视频封面）
     const url = img.dataset.src;
     try {
-      photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' } })
-        .then((r) => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then((b) => URL.createObjectURL(b)));
+      photoCache[url] = photoCache[url] || (DEMO ? Promise.resolve('avatar.png') : getMedia(url).then(b => URL.createObjectURL(b)));
       img.src = photoReady[url] = await photoCache[url];
       const l = $('list'); if (l && l.scrollHeight - l.scrollTop - l.clientHeight < 400) l.scrollTop = l.scrollHeight;
     } catch {
@@ -1362,9 +1608,7 @@ const videoType = (url) => ({ mov: 'video/quicktime', webm: 'video/webm' })[url.
 async function videoSrc(url, signal, progress, sizeHint) {
   if (videoCache.has(url)) { const v = videoCache.get(url); videoCache.delete(url); videoCache.set(url, v); return v; }
   if (DEMO) return 'demo.mp4';
-  const r = await fetch(`${API}/repos/${IMG_REPO}/contents/${url.slice(IMG_URL.length)}`,
-    { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' }, signal });
-  if (!r.ok) throw new Error(r.status);
+  const r = new Response(await getMedia(url,signal));
   const total = +r.headers.get('content-length') || sizeHint || 0, reader = r.body.getReader(), parts = [];
   for (let got = 0; ;) {
     const { done, value } = await reader.read();
@@ -1490,14 +1734,9 @@ function attachmentTools() {
     const signal = new AbortController();
     const t = setTimeout(() => signal.abort(), 30000);
     try {
-      const r = await fetch(API + '/repos/little-f-1212/media-tools/git/blobs/4600c804827847f5718aa598375e3d2a4047da74', {
-        headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github.raw+json' },
-        cache: 'no-store', redirect: 'error', credentials: 'omit', signal: signal.signal,
-      });
-      if (!r.ok) throw new Error('无法读取附件组件');
-      const data = await r.arrayBuffer();
+      const data = await (await gh('/repos/little-f-1212/media-tools/git/blobs/b531611296dd50b1f68b8cf7a4ff1d2795d6a7bc',{signal:signal.signal})).arrayBuffer();
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-      if (Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') !== '10e34347bdcbf013ec72357c3982b195638ebb2f348e86bec2869377d12ea6ee')
+      if (Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') !== 'f79f08173ab09462aeaab3cd0f4c5a61cae1c95d5fc28df2eab9a1b4c3f40733')
         throw new Error('附件组件校验失败');
       const url = URL.createObjectURL(new Blob([data], {type:'text/javascript'}));
       try { return await import(url); } finally { URL.revokeObjectURL(url); }
@@ -1576,7 +1815,7 @@ async function shrinkVideo(file, progress) {
 
 // GitHub 需要 Base64。每段是 3 字节的整数倍，避免中途补位和整份 JSON 的额外拷贝。
 async function videoBody(file) {
-  const chunks = ['{"message":"视频","content":"'], step = 3 * 1024 * 1024;
+  const chunks = [], step = 3 * 1024 * 1024;
   for (let i = 0; i < file.size; i += step) {
     const data = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1586,7 +1825,7 @@ async function videoBody(file) {
     });
     chunks.push(new Blob([data]));
   }
-  return new Blob([...chunks, '"}'], { type: 'application/json' });
+  return new Blob(chunks, { type:'text/plain' });
 }
 
 async function uploadVideo(o) {
@@ -1747,14 +1986,10 @@ const swReady = !DEMO && canPush ? navigator.serviceWorker.register('sw.js').the
 const pushSaved = () => JSON.parse(localStorage.getItem('push') || 'null');
 
 async function editSubs(change) {
-  const f = await gh(`${SUBS}?ref=push`).catch((e) => { if (!e.message.startsWith('404')) throw e; return null; });
-  if (!f) {                                              // 第一次：从 main 拉出 push 分支
-    const main = await gh(`/repos/${LOG}/git/ref/heads/main`);
-    await gh(`/repos/${LOG}/git/refs`, { method: 'POST', body: JSON.stringify({ ref: 'refs/heads/push', sha: main.object.sha }) });
-  }
+  const f = await gh(SUBS+'?ref=push');
   const list = change(f ? JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(f.content.replace(/\n/g, '')), (c) => c.charCodeAt(0)))) : []);
   const content = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(list, null, 1))));
-  await gh(SUBS, { method: 'PUT', body: JSON.stringify({ message: '消息提醒订阅', branch: 'push', content, ...(f ? { sha: f.sha } : {}) }) });
+  await gh(SUBS, { method: 'PUT', body: JSON.stringify({ message: '消息提醒订阅', branch: 'push', content, sha: f.sha }) });
 }
 async function savePush(sub) {
   const j = sub.toJSON(), old = pushSaved()?.ep, name = displayName();
@@ -1830,7 +2065,7 @@ function drawPush() {
 // 上次看到最上面那条记在手机里，下次在它上面画一条"上次看到这里"。
 const FEED_PAGE = 10, COMMIT_PAGE = 30, COMMIT_KEEP = 300;
 let feed = null;                                    // {streams: {目录: {shas, page, done}}, commits: {sha: 日期}, posts: [条], shown}
-let commitCache = (() => { try { return JSON.parse(localStorage.getItem('commitCache') || '{}'); } catch { return {}; } })();
+let commitCache = (() => { try { return JSON.parse(localStorage.getItem('commitCache.v2') || '{}'); } catch { return {}; } })();
 localStorage.removeItem('noteMeta');                // 以前按文件显示时存的，不用了
 
 // 校订表按「提交:路径」记录原动态和已经并回原文的片段。取不到时沿用本次已核对的版本。
@@ -1852,7 +2087,7 @@ function loadNotes() {
 }
 async function refreshNotes() {
   const fresh = !feed;
-  seenAtOpen = localStorage.getItem('feedSeen');
+  seenAtOpen = localStorage.getItem('feedSeen.v2');
   if (feed) feed.fullText = {};                      // 重新进入主页后「看全文」要重新取最新一版
   if (!fresh) drawPosts();                          // 先把内存里的画出来，再去看有没有新的
   try {
@@ -1909,7 +2144,7 @@ async function commitDetail(sha) {
           text: (f.patch || '').split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n') })) };
     const keep = Object.entries(commitCache).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, COMMIT_KEEP);
     commitCache = Object.fromEntries(keep);
-    try { localStorage.setItem('commitCache', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
+    try { localStorage.setItem('commitCache.v2', JSON.stringify(commitCache)); } catch { /* 存不下就只放内存 */ }
   }
   // 从原始提交缓存取出后、分页计数前合并，保留原动态的标题、时间和点赞键。
   return c.files.filter((f) => !feed.corrections?.mergedInto?.[`${sha}:${f.path}`]?.length).map((f) => {
@@ -1970,7 +2205,7 @@ function drawPosts() {
   box.querySelector('.seen')?.remove();
   const at = show.findIndex((n) => n.key === seenAtOpen);
   if (at > 0) box.querySelectorAll('.post')[at].insertAdjacentHTML('beforebegin', '<div class="seen">上次看到这里</div>');
-  localStorage.setItem('feedSeen', show[0].key);
+  localStorage.setItem('feedSeen.v2', show[0].key);
   box.querySelector('#moreNotes')?.remove();
   if (feed.posts.length > feed.shown || Object.values(feed.streams).some((s) => !s.done))
     box.insertAdjacentHTML('beforeend', `<button class="more" id="moreNotes">再看 ${FEED_PAGE} 条</button>`);
@@ -2009,7 +2244,7 @@ async function onPostClick(e) {
     if (whole && !(n.path in fullText)) {
       try {
         fullText[n.path] = DEMO ? `# 演示全文\n\n${n.text}\n\n（演示：前后还有别的内容）`
-          : (await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { object(expression: ${JSON.stringify('HEAD:' + n.path)}) { ... on Blob { text } } } }`)).repository.object?.text ?? '（这篇已经删了）';
+          : (await gql('note', {path:n.path})).repository.object?.text ?? '（这篇已经删了）';
       } catch (er) { toast('没加载出来：' + er.message.slice(0, 60)); return; }
     }
     b.innerHTML = whole ? render(fullText[n.path]) : (n.text.trim() ? render(n.text) : '');
@@ -2374,14 +2609,12 @@ function loadOlder() {
   olderLoading = (async () => {
     const got = [];
     if (!DEMO) {
-      const d = await gql(`query { repository(owner: "${OWNER}", name: "${REPO}") { issues(last: 50, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { number title comments { totalCount } } } } }`);
+      const d = await gql('topics');
       for (const is of d.repository.issues.nodes) {
         if (NOT_CHAT.includes(is.number) || is.comments.totalCount <= 100) continue;   // 不到 100 条的平时就全取到了
         let after = null;
         do {
-          const c = (await gql(`query($n: Int!, $after: String) { repository(owner: "${OWNER}", name: "${REPO}") { issue(number: $n) {
-            comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id body createdAt author { login } ${EYES} } } } } }`,
-            { n: is.number, after })).repository.issue.comments;
+          const c = (await gql('older',{n:is.number,after})).repository.issue.comments;
           for (const x of c.nodes) got.push(toMsg(x, is));
           after = c.pageInfo.hasNextPage ? c.pageInfo.endCursor : null;
         } while (after);
@@ -2595,8 +2828,7 @@ function demoLog() {
   };
 }
 
-if (DEMO || token) showChat(); else showLogin();
-if (token) { clearNotes(); pushedSoFar().catch(() => {}); pushSync().catch((e) => console.warn('消息提醒没对上', e)); }
+if (DEMO) showChat(); else openChat(localStorage.getItem('token') || '');
 </script>
 </body>
 </html>
